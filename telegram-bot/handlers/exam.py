@@ -1,3 +1,4 @@
+import asyncio
 import random
 import time
 from aiogram import Router, F
@@ -7,9 +8,9 @@ from keyboards import (
     subjects_kb, exam_nav_mode_kb, exam_number_mode_kb, exam_topic_mode_kb,
     topic_multi_select_kb, exam_scope_kb, course_number_grid_kb,
     courses_kb, courses_range_from_kb, courses_range_to_kb,
-    question_count_kb, quick_exam_count_kb, exam_type_kb,
-    answer_kb, next_question_kb, end_exam_kb, end_exam_with_review_kb,
-    exam_review_nav_kb, main_menu_kb
+    question_count_kb, quick_exam_count_kb, exam_type_kb, chrono_time_kb,
+    answer_kb, exam_question_nav_kb, next_question_kb, end_exam_kb,
+    end_exam_with_review_kb, exam_review_nav_kb, main_menu_kb
 )
 from utils import (
     get_questions_for_course, get_questions_for_course_range,
@@ -31,6 +32,69 @@ review_sessions = {}
 # Sélections multi-thèmes en cours : {user_id: {"subject": str, "selected": set()}}
 topic_selections = {}
 
+# Tâches chrono en cours : {user_id: asyncio.Task}
+chrono_tasks: dict = {}
+
+
+# ── Gestion du timer chrono ───────────────────────────────────────────────────
+
+def _cancel_chrono_task(user_id: int):
+    task = chrono_tasks.pop(user_id, None)
+    if task and not task.done():
+        task.cancel()
+
+
+async def _chrono_auto_skip(user_id: int, bot, chat_id: int, message_id: int, seconds: int):
+    """Tâche de fond: passe automatiquement à la question suivante si pas de réponse."""
+    try:
+        await asyncio.sleep(seconds)
+    except asyncio.CancelledError:
+        return
+
+    session = exam_sessions.get(user_id)
+    if not session or session["mode"] != "chrono":
+        return
+
+    idx = session["index"]
+    questions = session["questions"]
+    if idx >= len(questions):
+        return
+
+    q = questions[idx]
+    if q["id"] in session["answered"]:
+        return  # Déjà répondu par l'utilisateur
+
+    # Temps expiré — compter comme faux
+    session["answered"].add(q["id"])
+    session["answers"][q["id"]] = None
+    session["wrong"] += 1
+    session["index"] += 1
+    current = session["index"]
+    total   = len(questions)
+
+    try:
+        if current >= total:
+            result_text = _build_result_text(session)
+            await _finalize_exam(user_id)
+            await bot.edit_message_text(
+                f"⏰ انتهى وقت آخر سؤال!\n\n🏁 انتهى الاختبار!\n{result_text}",
+                chat_id=chat_id,
+                message_id=message_id,
+                reply_markup=end_exam_kb()
+            )
+        else:
+            await bot.edit_message_text(
+                f"⏰ انتهى الوقت! تم الانتقال تلقائياً\n"
+                f"━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"📌 تبقى {total - current} سؤال\n\n"
+                "اضغط للمتابعة ◀️",
+                chat_id=chat_id,
+                message_id=message_id,
+                reply_markup=next_question_kb()
+            )
+    except Exception:
+        pass
+
 
 # ── Navigation principale ────────────────────────────────────────────────────
 
@@ -43,7 +107,7 @@ async def menu_exams(callback: CallbackQuery):
 
 
 @router.callback_query(F.data.startswith("exam_subj_"))
-async def choose_subject(callback: CallbackQuery):
+async def subject_selected(callback: CallbackQuery):
     subject = callback.data.replace("exam_subj_", "")
     if subject not in SUBJECTS:
         await callback.answer("مادة غير صحيحة.")
@@ -136,7 +200,6 @@ async def topic_multi(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("etoggle_"))
 async def topic_toggle(callback: CallbackQuery):
-    # etoggle_{subject}_{course_number}
     rest    = callback.data.replace("etoggle_", "")
     parts   = rest.rsplit("_", 1)
     subject = parts[0]
@@ -158,21 +221,23 @@ async def topic_toggle(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("econfirm_multi_"))
 async def confirm_multi(callback: CallbackQuery):
-    subject = callback.data.replace("econfirm_multi_", "")
-    user_id = callback.from_user.id
-    sel     = topic_selections.get(user_id, {})
+    subject  = callback.data.replace("econfirm_multi_", "")
+    user_id  = callback.from_user.id
+    sel      = topic_selections.get(user_id, {})
     selected = sel.get("selected", set())
     if not selected:
         await callback.answer("اختر موضوعاً واحداً على الأقل!")
         return
-    cns = sorted(selected)
-    context = "msel_" + "+".join(str(cn) for cn in cns)
+    cns      = sorted(selected)
+    context  = "msel_" + "+".join(str(cn) for cn in cns)
     questions = get_questions_for_courses(cns)
     topics_labels = [
         c["name"] for c in COURSES_BY_SUBJECT.get(subject, [])
         if c["course_number"] in selected
     ]
     await callback.message.edit_text(
+        f"✅ تم اختيار المواضيع\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━\n"
         f"📚 {subject_name(subject)}\n"
         f"📌 المواضيع: {' | '.join(topics_labels)}\n"
         f"❓ عدد الأسئلة المتاحة: {len(questions)}\n\n"
@@ -181,7 +246,7 @@ async def confirm_multi(callback: CallbackQuery):
     )
 
 
-# ── المادة كاملاً (الفصل الثاني) ─────────────────────────────────────────────
+# ── المادة كاملاً ─────────────────────────────────────────────────────────────
 
 @router.callback_query(F.data.startswith("enav_s2_"))
 async def nav_full_subject(callback: CallbackQuery):
@@ -199,15 +264,16 @@ async def nav_full_subject(callback: CallbackQuery):
     )
 
 
-# ── الامتحان الرسمي المباشر من القائمة الرئيسية ──────────────────────────────
+# ── الامتحان الرسمي المباشر ──────────────────────────────────────────────────
 
 @router.callback_query(F.data == "menu_exam_direct")
 async def menu_exam_direct(callback: CallbackQuery):
     await callback.message.edit_text(
         "📝 الامتحان الرسمي\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
-        "في وضع الامتحان الرسمي لا تظهر الإجابات أثناء الاختبار.\n"
-        "ستحصل على نتيجتك الكاملة في النهاية مع إمكانية مراجعة كل سؤال.\n\n"
+        "• لا تظهر الإجابات أثناء الامتحان\n"
+        "• يمكنك التنقل بين الأسئلة والعودة للتعديل\n"
+        "• نتيجتك الكاملة تظهر في النهاية\n\n"
         "اختر المادة:",
         reply_markup=subjects_kb("edirect_subj")
     )
@@ -234,7 +300,6 @@ async def direct_subject_selected(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("qdirect_"))
 async def quick_direct_count(callback: CallbackQuery):
-    # qdirect_{n}_{context}
     parts     = callback.data.split("_", 2)
     count_str = parts[1]
     context   = parts[2] if len(parts) > 2 else ""
@@ -248,20 +313,21 @@ async def quick_direct_count(callback: CallbackQuery):
         return
     user_id = callback.from_user.id
     exam_sessions[user_id] = {
-        "questions": questions,
-        "index": 0,
-        "correct": 0,
-        "wrong": 0,
-        "mode": "exam",
-        "start_time": time.time(),
-        "answered": set(),
-        "subject": questions[0]["subject"],
-        "answers": {},
+        "questions":        questions,
+        "index":            0,
+        "current_idx":      0,
+        "correct":          0,
+        "wrong":            0,
+        "mode":             "exam",
+        "start_time":       time.time(),
+        "answered":         set(),
+        "subject":          questions[0]["subject"],
+        "answers":          {},
     }
     await _send_question(callback, user_id)
 
 
-# ── نطاق: درس واحد ──────────────────────────────────────────────────────────
+# ── درس واحد ─────────────────────────────────────────────────────────────────
 
 @router.callback_query(F.data.startswith("escope_single_"))
 async def scope_single(callback: CallbackQuery):
@@ -282,6 +348,8 @@ async def course_selected(callback: CallbackQuery):
     c = get_course(course_number)
     context = f"cn_{course_number}"
     await callback.message.edit_text(
+        f"✅ تم اختيار الدرس {course_number}\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━\n"
         f"📖 {c['name']}\n"
         f"❓ عدد الأسئلة المتاحة: {len(questions)}\n\n"
         "اختر عدد الأسئلة:",
@@ -289,7 +357,7 @@ async def course_selected(callback: CallbackQuery):
     )
 
 
-# ── نطاق: نطاق دروس ─────────────────────────────────────────────────────────
+# ── نطاق دروس ────────────────────────────────────────────────────────────────
 
 @router.callback_query(F.data.startswith("escope_range_"))
 async def scope_range(callback: CallbackQuery):
@@ -302,8 +370,7 @@ async def scope_range(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("erange_from_"))
 async def range_from_selected(callback: CallbackQuery):
-    # erange_from_{subject}_{from_cn}
-    parts = callback.data.replace("erange_from_", "").rsplit("_", 1)
+    parts   = callback.data.replace("erange_from_", "").rsplit("_", 1)
     subject = parts[0]
     from_cn = int(parts[1])
     await callback.message.edit_text(
@@ -314,17 +381,16 @@ async def range_from_selected(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("erange_to_"))
 async def range_to_selected(callback: CallbackQuery):
-    # erange_to_{subject}_{from_cn}_{to_cn}
-    parts = callback.data.replace("erange_to_", "").rsplit("_", 2)
+    parts   = callback.data.replace("erange_to_", "").rsplit("_", 2)
     subject = parts[0]
     from_cn = int(parts[1])
-    to_cn = int(parts[2])
+    to_cn   = int(parts[2])
     questions = get_questions_for_course_range(from_cn, to_cn)
     if not questions:
         await callback.answer("لا توجد أسئلة في هذا النطاق حالياً.")
         return
     context = f"range_{from_cn}_{to_cn}"
-    label = f"الدرس {from_cn}" if from_cn == to_cn else f"الدروس من {from_cn} إلى {to_cn}"
+    label   = f"الدرس {from_cn}" if from_cn == to_cn else f"الدروس من {from_cn} إلى {to_cn}"
     await callback.message.edit_text(
         f"✅ تم اختيار {label}\n"
         f"━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -334,11 +400,11 @@ async def range_to_selected(callback: CallbackQuery):
     )
 
 
-# ── نطاق: جميع دروس المادة ──────────────────────────────────────────────────
+# ── جميع دروس المادة ─────────────────────────────────────────────────────────
 
 @router.callback_query(F.data.startswith("escope_all_"))
 async def scope_all(callback: CallbackQuery):
-    subject = callback.data.replace("escope_all_", "")
+    subject   = callback.data.replace("escope_all_", "")
     questions = get_questions_for_subject(subject)
     if not questions:
         await callback.answer("لا توجد أسئلة لهذه المادة حالياً.")
@@ -356,10 +422,9 @@ async def scope_all(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("ecount_"))
 async def count_selected(callback: CallbackQuery):
-    # ecount_{n}_{context}
-    parts = callback.data.split("_", 2)
+    parts     = callback.data.split("_", 2)
     count_str = parts[1]
-    context = parts[2] if len(parts) > 2 else ""
+    context   = parts[2] if len(parts) > 2 else ""
     await callback.message.edit_text(
         "🎯 اختر نوع الاختبار:",
         reply_markup=exam_type_kb(f"{count_str}_{context}")
@@ -368,16 +433,24 @@ async def count_selected(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("etype_"))
 async def exam_type_selected(callback: CallbackQuery):
-    # etype_{mode}_{count}_{context}
-    data = callback.data.replace("etype_", "")
-    parts = data.split("_", 1)
-    mode = parts[0]
-    rest = parts[1] if len(parts) > 1 else ""
-
-    # rest = {count}_{context}
+    data      = callback.data.replace("etype_", "")
+    parts     = data.split("_", 1)
+    mode      = parts[0]
+    rest      = parts[1] if len(parts) > 1 else ""
     rest_parts = rest.split("_", 1)
     count_str = rest_parts[0]
-    scope = rest_parts[1] if len(rest_parts) > 1 else ""
+    scope     = rest_parts[1] if len(rest_parts) > 1 else ""
+
+    # ── وضع الكرونو: اختر الوقت أولاً ────────────────────────────────────────
+    if mode == "chrono":
+        await callback.message.edit_text(
+            "⏱️ الوضع الزمني\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            "اختر الوقت المسموح به لكل سؤال:\n\n"
+            "إذا انتهى الوقت ينتقل البوت تلقائياً للسؤال التالي.",
+            reply_markup=chrono_time_kb(f"{count_str}_{scope}")
+        )
+        return
 
     questions = await _resolve_questions(callback, mode, scope)
     if questions is None:
@@ -394,22 +467,65 @@ async def exam_type_selected(callback: CallbackQuery):
 
     user_id = callback.from_user.id
     exam_sessions[user_id] = {
-        "questions": questions,
-        "index": 0,
-        "correct": 0,
-        "wrong": 0,
-        "mode": mode,
-        "start_time": time.time(),
-        "answered": set(),
-        "subject": questions[0]["subject"],
-        "answers": {},          # {q_id: chosen_letter} — used for exam mode review
+        "questions":   questions,
+        "index":       0,
+        "current_idx": 0,
+        "correct":     0,
+        "wrong":       0,
+        "mode":        mode,
+        "start_time":  time.time(),
+        "answered":    set(),
+        "subject":     questions[0]["subject"],
+        "answers":     {},
     }
-
     await _send_question(callback, user_id)
 
 
+# ── وضع الكرونو: اختيار الوقت ────────────────────────────────────────────────
+
+@router.callback_query(F.data.startswith("echrono_t_"))
+async def chrono_time_selected(callback: CallbackQuery):
+    # echrono_t_{seconds}_{count}_{scope}
+    data  = callback.data.replace("echrono_t_", "")
+    parts = data.split("_", 2)
+    if len(parts) < 3:
+        await callback.answer("خطأ في البيانات.")
+        return
+    seconds   = int(parts[0])
+    count_str = parts[1]
+    scope     = parts[2]
+
+    questions = await _resolve_questions(callback, "chrono", scope)
+    if questions is None:
+        return
+    random.shuffle(questions)
+    count     = parse_count(count_str, len(questions))
+    questions = questions[:count]
+
+    if not questions:
+        await callback.answer("لا توجد أسئلة متاحة!")
+        return
+
+    user_id = callback.from_user.id
+    exam_sessions[user_id] = {
+        "questions":        questions,
+        "index":            0,
+        "current_idx":      0,
+        "correct":          0,
+        "wrong":            0,
+        "mode":             "chrono",
+        "start_time":       time.time(),
+        "answered":         set(),
+        "subject":          questions[0]["subject"],
+        "answers":          {},
+        "time_per_question": seconds,
+    }
+    await _send_question(callback, user_id)
+
+
+# ── حل الأسئلة ───────────────────────────────────────────────────────────────
+
 async def _resolve_questions(callback: CallbackQuery, mode: str, scope: str):
-    """Résoudre la liste de questions selon la portée choisie."""
     if mode == "errors":
         error_ids = await get_user_errors(callback.from_user.id)
         if not error_ids:
@@ -417,22 +533,18 @@ async def _resolve_questions(callback: CallbackQuery, mode: str, scope: str):
             return None
         return get_questions_by_ids(error_ids)
 
-    # cn_{course_number}
     if scope.startswith("cn_"):
         cn = int(scope.replace("cn_", ""))
         return get_questions_for_course(cn)
 
-    # range_{from}_{to}
     if scope.startswith("range_"):
         parts = scope.replace("range_", "").split("_")
         return get_questions_for_course_range(int(parts[0]), int(parts[1]))
 
-    # subj_{subject}
     if scope.startswith("subj_"):
         subject = scope.replace("subj_", "")
         return get_questions_for_subject(subject)
 
-    # msel_{cn1}+{cn2}+... (multi-topic selection)
     if scope.startswith("msel_"):
         cns_str = scope.replace("msel_", "")
         cns = [int(x) for x in cns_str.split("+") if x]
@@ -450,40 +562,79 @@ async def _send_question(callback: CallbackQuery, user_id: int):
         await callback.message.edit_text("انتهى الاختبار.", reply_markup=main_menu_kb())
         return
 
-    idx = session["index"]
+    mode      = session["mode"]
     questions = session["questions"]
-    total = len(questions)
+    total     = len(questions)
 
+    # ── وضع الامتحان الرسمي — تنقل حر ────────────────────────────────────────
+    if mode == "exam":
+        idx = session.get("current_idx", 0)
+        idx = max(0, min(idx, total - 1))
+        session["current_idx"] = idx
+        q             = questions[idx]
+        is_answered   = q["id"] in session["answered"]
+        chosen        = session["answers"].get(q["id"])
+        answered_count = len(session["answered"])
+        note = f"✏️ إجابتك: {chosen} — يمكنك تغييرها\n" if is_answered else "👆 اختر إجابتك:\n"
+        text = (
+            f"📝 الامتحان الرسمي\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"السؤال {idx + 1} من {total}  |  أجبت على: {answered_count}/{total}\n"
+            f"{note}"
+            f"━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"{q['question']}"
+        )
+        await callback.message.edit_text(
+            text,
+            reply_markup=exam_question_nav_kb(
+                q["id"], q["choices"], idx, total, answered_count, is_answered, chosen
+            )
+        )
+        return
+
+    # ── الأوضاع الأخرى (عادي / كرونو / عشوائي / مراجعة) ─────────────────────
+    idx = session["index"]
     if idx >= total:
         await _show_results(callback, user_id)
         return
 
-    q = questions[idx]
-    mode = session["mode"]
+    q         = questions[idx]
     time_info = ""
     if mode == "chrono":
-        elapsed = int(time.time() - session["start_time"])
-        time_info = f"⏱️ الوقت: {elapsed} ثانية\n"
+        seconds   = session.get("time_per_question", 30)
+        time_info = f"⏱️ مهلتك: {seconds} ثانية لهذا السؤال\n"
 
     course_info = f"📖 الدرس {q['course_number']}\n" if "course_number" in q else ""
-    exam_banner = "📝 وضع الامتحان الرسمي\n" if mode == "exam" else ""
-
     text = (
-        f"{exam_banner}"
         f"📝 السؤال {idx + 1} من {total}\n"
         f"{course_info}"
         f"{time_info}"
         f"━━━━━━━━━━━━━━━━━━━━━━\n"
         f"{q['question']}"
     )
-
     await callback.message.edit_text(text, reply_markup=answer_kb(q["id"], q["choices"]))
 
+    # ── وضع الكرونو: إطلاق مؤقت الوقت ───────────────────────────────────────
+    if mode == "chrono":
+        seconds = session.get("time_per_question", 30)
+        _cancel_chrono_task(user_id)
+        task = asyncio.create_task(
+            _chrono_auto_skip(
+                user_id, callback.bot,
+                callback.message.chat.id,
+                callback.message.message_id,
+                seconds
+            )
+        )
+        chrono_tasks[user_id] = task
+
+
+# ── معالج الإجابات ────────────────────────────────────────────────────────────
 
 @router.callback_query(F.data.startswith("answer_"))
 async def handle_answer(callback: CallbackQuery):
-    parts = callback.data.split("_")
-    q_id = int(parts[1])
+    parts  = callback.data.split("_")
+    q_id   = int(parts[1])
     chosen = parts[2]
 
     user_id = callback.from_user.id
@@ -492,25 +643,40 @@ async def handle_answer(callback: CallbackQuery):
         await callback.answer("لا يوجد اختبار نشط.")
         return
 
-    if q_id in session["answered"]:
-        await callback.answer("لقد أجبت على هذا السؤال بالفعل!")
-        return
+    mode = session["mode"]
 
-    session["answered"].add(q_id)
-    idx = session["index"]
-    q = session["questions"][idx]
-
-    if q["id"] != q_id:
+    # البحث عن السؤال بالمعرف (آمن لجميع الأوضاع)
+    q = next((qq for qq in session["questions"] if qq["id"] == q_id), None)
+    if not q:
         await callback.answer("خطأ في السؤال.")
         return
 
-    correct = q["correct"]
-    correct_text = q["choices"][correct]
-    explanation = q.get("explanation", "")
-    mode = session["mode"]
+    # إذا كان السؤال قد أُجيب من قبل
+    if q_id in session["answered"]:
+        if mode == "exam":
+            # السماح بتعديل الإجابة في وضع الامتحان
+            old_chosen = session["answers"].get(q_id)
+            if old_chosen == q["correct"]:
+                session["correct"] -= 1
+            else:
+                session["wrong"] -= 1
+            session["answered"].discard(q_id)
+            # نكمل التسجيل أدناه
+        else:
+            await callback.answer("لقد أجبت على هذا السؤال بالفعل!")
+            return
 
-    # تسجيل الإجابة دائماً (يُستخدم في المراجعة)
+    # إلغاء مؤقت الكرونو إن وُجد
+    if mode == "chrono":
+        _cancel_chrono_task(user_id)
+
+    # تسجيل الإجابة
+    session["answered"].add(q_id)
     session["answers"][q_id] = chosen
+
+    correct      = q["correct"]
+    correct_text = q["choices"][correct]
+    explanation  = q.get("explanation", "")
 
     if chosen == correct:
         session["correct"] += 1
@@ -520,42 +686,41 @@ async def handle_answer(callback: CallbackQuery):
         session["wrong"] += 1
         await save_user_error(user_id, q_id, q["subject"], chosen)
 
-    session["index"] += 1
-    current = session["index"]
-    total = len(session["questions"])
-
-    # ── وضع الامتحان الرسمي — لا يظهر الجواب الصحيح أثناء الامتحان ──────────
+    # ── وضع الامتحان الرسمي — يبقى على نفس السؤال ────────────────────────────
     if mode == "exam":
-        if current >= total:
-            review_sessions[user_id] = {
-                "questions": list(session["questions"]),
-                "answers": dict(session["answers"]),
-                "index": 0,
-            }
-            result_text = _build_result_text(session)
-            await _finalize_exam(user_id)
-            await callback.message.edit_text(
-                f"🏁 انتهى الامتحان!\n\n{result_text}",
-                reply_markup=end_exam_with_review_kb()
+        current_idx    = session.get("current_idx", 0)
+        answered_count = len(session["answered"])
+        total          = len(session["questions"])
+        note = f"✏️ إجابتك: {chosen} — يمكنك تغييرها\n"
+        text = (
+            f"📝 الامتحان الرسمي\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"السؤال {current_idx + 1} من {total}  |  أجبت على: {answered_count}/{total}\n"
+            f"{note}"
+            f"━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"{q['question']}"
+        )
+        await callback.message.edit_text(
+            text,
+            reply_markup=exam_question_nav_kb(
+                q_id, q["choices"], current_idx, total, answered_count, True, chosen
             )
-        else:
-            await callback.message.edit_text(
-                f"✔️ تم تسجيل إجابتك\n"
-                f"━━━━━━━━━━━━━━━━━━━━━━\n"
-                f"📌 تبقى {total - current} سؤال",
-                reply_markup=next_question_kb()
-            )
+        )
         return
 
-    # ── الأوضاع العادية — يظهر التصحيح فوراً ────────────────────────────────
-    user = await get_user(user_id)
+    # ── الأوضاع العادية — التصحيح الفوري ────────────────────────────────────
+    session["index"] += 1
+    current = session["index"]
+    total   = len(session["questions"])
+
+    user   = await get_user(user_id)
     gender = user["gender"] if user else None
 
     if chosen == correct:
-        fb = praise_message(gender)
+        fb          = praise_message(gender)
         result_text = f"✅ {fb}\n\n💡 {explanation}" if explanation else f"✅ {fb}"
     else:
-        fb = wrong_message(gender, correct, correct_text)
+        fb          = wrong_message(gender, correct, correct_text)
         result_text = f"{fb}\n\n💡 {explanation}" if explanation else fb
 
     if current >= total:
@@ -571,6 +736,66 @@ async def handle_answer(callback: CallbackQuery):
         )
 
 
+# ── تنقل الامتحان الرسمي ─────────────────────────────────────────────────────
+
+@router.callback_query(F.data == "exam_prev")
+async def exam_nav_prev(callback: CallbackQuery):
+    user_id = callback.from_user.id
+    session = exam_sessions.get(user_id)
+    if not session or session["mode"] != "exam":
+        await callback.answer()
+        return
+    idx = session.get("current_idx", 0)
+    if idx > 0:
+        session["current_idx"] = idx - 1
+    await _send_question(callback, user_id)
+
+
+@router.callback_query(F.data == "exam_next")
+async def exam_nav_next(callback: CallbackQuery):
+    user_id = callback.from_user.id
+    session = exam_sessions.get(user_id)
+    if not session or session["mode"] != "exam":
+        await callback.answer()
+        return
+    total = len(session["questions"])
+    idx   = session.get("current_idx", 0)
+    if idx < total - 1:
+        session["current_idx"] = idx + 1
+    await _send_question(callback, user_id)
+
+
+@router.callback_query(F.data == "exam_submit")
+async def exam_submit(callback: CallbackQuery):
+    user_id = callback.from_user.id
+    session = exam_sessions.get(user_id)
+    if not session or session["mode"] != "exam":
+        await callback.answer()
+        return
+
+    answered_count = len(session["answered"])
+    if answered_count == 0:
+        await callback.answer("لم تُجب على أي سؤال بعد!", show_alert=True)
+        return
+
+    # الأسئلة التي لم يُجب عليها تُحسب خطأ
+    for q in session["questions"]:
+        if q["id"] not in session["answered"]:
+            session["wrong"] += 1
+
+    review_sessions[user_id] = {
+        "questions": list(session["questions"]),
+        "answers":   dict(session["answers"]),
+        "index":     0,
+    }
+    result_text = _build_result_text(session)
+    await _finalize_exam(user_id)
+    await callback.message.edit_text(
+        f"🏁 انتهى الامتحان!\n\n{result_text}",
+        reply_markup=end_exam_with_review_kb()
+    )
+
+
 @router.callback_query(F.data == "next_q")
 async def next_question(callback: CallbackQuery):
     await _send_question(callback, callback.from_user.id)
@@ -579,12 +804,13 @@ async def next_question(callback: CallbackQuery):
 @router.callback_query(F.data == "end_exam")
 async def end_exam_early(callback: CallbackQuery):
     user_id = callback.from_user.id
+    _cancel_chrono_task(user_id)
     if exam_sessions.get(user_id):
         await _finalize_exam(user_id)
     await callback.message.edit_text("🚪 تم إنهاء الاختبار مبكراً.", reply_markup=end_exam_kb())
 
 
-# ── Helper : construire le texte de résultat ─────────────────────────────────
+# ── بناء نص النتيجة ──────────────────────────────────────────────────────────
 
 def _build_result_text(session: dict) -> str:
     correct = session["correct"]
@@ -610,16 +836,17 @@ def _build_result_text(session: dict) -> str:
     )
 
 
-# ── Finalisation ──────────────────────────────────────────────────────────────
+# ── إنهاء وحفظ الاختبار ──────────────────────────────────────────────────────
 
 async def _finalize_exam(user_id: int):
+    _cancel_chrono_task(user_id)
     session = exam_sessions.pop(user_id, None)
     if not session:
         return
     correct = session["correct"]
-    wrong = session["wrong"]
-    total = correct + wrong
-    score = int(score_percentage(correct, total))
+    wrong   = session["wrong"]
+    total   = correct + wrong
+    score   = int(score_percentage(correct, total))
     await save_exam_result(
         user_id,
         session.get("subject", "unknown"),
@@ -634,20 +861,15 @@ async def _show_results(callback: CallbackQuery, user_id: int):
         return
 
     correct = session["correct"]
-    wrong = session["wrong"]
-    total = correct + wrong
-    score = int(score_percentage(correct, total))
+    wrong   = session["wrong"]
+    total   = correct + wrong
+    score   = int(score_percentage(correct, total))
 
-    if score >= 90:
-        grade = "ممتاز 🌟"
-    elif score >= 75:
-        grade = "جيد جداً ✅"
-    elif score >= 60:
-        grade = "جيد 📈"
-    elif score >= 50:
-        grade = "مقبول ⚠️"
-    else:
-        grade = "يحتاج مراجعة ❌"
+    if score >= 90:   grade = "ممتاز 🌟"
+    elif score >= 75: grade = "جيد جداً ✅"
+    elif score >= 60: grade = "جيد 📈"
+    elif score >= 50: grade = "مقبول ⚠️"
+    else:             grade = "يحتاج مراجعة ❌"
 
     mode_names = {
         "normal": "📘 عادي",
@@ -657,7 +879,7 @@ async def _show_results(callback: CallbackQuery, user_id: int):
         "exam":   "📝 امتحان رسمي",
     }
     mode_label = mode_names.get(session["mode"], session["mode"])
-    elapsed = int(time.time() - session["start_time"])
+    elapsed    = int(time.time() - session["start_time"])
     mins, secs = elapsed // 60, elapsed % 60
 
     text = (
@@ -677,12 +899,12 @@ async def _show_results(callback: CallbackQuery, user_id: int):
     await callback.message.edit_text(text, reply_markup=end_exam_kb())
 
 
-# ── مراجعة وضع الامتحان سؤالاً بسؤال ────────────────────────────────────────
+# ── مراجعة الامتحان الرسمي سؤالاً بسؤال ─────────────────────────────────────
 
 @router.callback_query(F.data == "review_start")
 async def review_start(callback: CallbackQuery):
     user_id = callback.from_user.id
-    review = review_sessions.get(user_id)
+    review  = review_sessions.get(user_id)
     if not review:
         await callback.answer("لا توجد بيانات مراجعة. أعد الامتحان أولاً.", show_alert=True)
         return
@@ -693,7 +915,7 @@ async def review_start(callback: CallbackQuery):
 @router.callback_query(F.data == "rev_next")
 async def review_next(callback: CallbackQuery):
     user_id = callback.from_user.id
-    review = review_sessions.get(user_id)
+    review  = review_sessions.get(user_id)
     if not review:
         await callback.answer("انتهت جلسة المراجعة.")
         return
@@ -704,7 +926,7 @@ async def review_next(callback: CallbackQuery):
 @router.callback_query(F.data == "rev_prev")
 async def review_prev(callback: CallbackQuery):
     user_id = callback.from_user.id
-    review = review_sessions.get(user_id)
+    review  = review_sessions.get(user_id)
     if not review:
         await callback.answer("انتهت جلسة المراجعة.")
         return
@@ -716,18 +938,18 @@ async def _show_review_question(callback: CallbackQuery, user_id: int):
     review = review_sessions.get(user_id)
     if not review:
         return
-    idx       = review["index"]
-    questions = review["questions"]
-    total     = len(questions)
-    q         = questions[idx]
-    chosen    = review["answers"].get(q["id"])
-    correct   = q["correct"]
+    idx         = review["index"]
+    questions   = review["questions"]
+    total       = len(questions)
+    q           = questions[idx]
+    chosen      = review["answers"].get(q["id"])
+    correct     = q["correct"]
     explanation = q.get("explanation", "")
 
-    is_correct   = chosen == correct
-    status_icon  = "✅" if is_correct else "❌"
-    status_text  = "إجابة صحيحة" if is_correct else "إجابة خاطئة"
-    course_info  = f"📖 الدرس {q['course_number']} | " if "course_number" in q else ""
+    is_correct  = chosen == correct
+    status_icon = "✅" if is_correct else "❌"
+    status_text = "إجابة صحيحة" if is_correct else "إجابة خاطئة"
+    course_info = f"📖 الدرس {q['course_number']} | " if "course_number" in q else ""
 
     lines = [
         f"🔍 مراجعة الامتحان — السؤال {idx + 1} من {total}",
@@ -772,5 +994,5 @@ async def review_back_to_result(callback: CallbackQuery):
             "━━━━━━━━━━━━━━━━━━━━━━"
         )
     else:
-        text = "🏁 انتهت المراجعة."
+        text = "لا توجد بيانات مراجعة."
     await callback.message.edit_text(text, reply_markup=end_exam_with_review_kb())

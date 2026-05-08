@@ -10,6 +10,8 @@ from keyboards import stats_menu_kb, back_stats_kb, back_main_kb
 from utils import score_percentage, mastery_emoji, subject_name, format_date
 from data.mock_data import QUESTIONS_OFFICIELLES, SUBJECTS
 
+TOTAL_QUESTIONS = len(QUESTIONS_OFFICIELLES)
+
 router = Router()
 
 
@@ -208,9 +210,9 @@ async def menu_leaderboard(callback: CallbackQuery):
             name   = r["first_name"] or "مجهول"
             score  = r["unique_correct"]
             marker = " ◄ أنت" if r["telegram_id"] == user_id else ""
-            text  += f"{medal} {name} — {score} سؤال{marker}\n"
+            text  += f"{medal} {name} — {score} / {TOTAL_QUESTIONS}{marker}\n"
 
     text += f"\n━━━━━━━━━━━━━━━━━━━━━━\n"
-    text += f"📊 نتيجتك: {my_count} إجابة صحيحة فريدة"
+    text += f"📊 نتيجتك: {my_count} / {TOTAL_QUESTIONS} إجابة صحيحة"
 
     await callback.message.edit_text(text, reply_markup=back_stats_kb())

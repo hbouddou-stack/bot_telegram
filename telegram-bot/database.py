@@ -374,6 +374,17 @@ async def get_unique_correct_count(user_id: int) -> int:
             return row[0] if row else 0
 
 
+async def get_user_proposals(user_id: int) -> list:
+    """Get all proposals submitted by a specific user."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM questions_proposees WHERE user_id = ? ORDER BY created_at DESC",
+            (user_id,)
+        ) as cursor:
+            return await cursor.fetchall()
+
+
 async def get_leaderboard(limit: int = 10) -> list:
     """Classement des élèves par nombre de bonnes réponses uniques."""
     async with aiosqlite.connect(DB_PATH) as db:

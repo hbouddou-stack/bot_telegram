@@ -1,0 +1,182 @@
+Voici un prompt complet et structuré que tu peux envoyer à Replit :
+
+
+---
+
+Merci d’apporter les corrections et améliorations suivantes au bot sans refaire toute l’architecture existante. L’objectif est d’améliorer l’UX, corriger les bugs d’affichage et optimiser la logique des modes.
+
+
+---
+
+1. Problème des messages de confirmation
+
+Les messages de confirmation après sélection ne s’affichent pas correctement (notamment dans le choix des thèmes).
+
+Merci de corriger cela :
+
+les messages de confirmation doivent s’afficher dans le chat principal (pas dans les boutons)
+
+exemple : sélection de thème → message clair de confirmation dans la conversation
+
+utiliser un format visuel propre avec “grad” dans le texte principal si possible (style UI plus clair et structuré)
+
+
+
+---
+
+2. Problème de visibilité des questions proposées
+
+Les questions proposées par les élèves ne s’affichent pas correctement.
+
+Correction demandée :
+
+elles ne doivent PAS apparaître dans les menus d’examen
+
+elles doivent être visibles uniquement dans le menu principal (ou une section dédiée accessible depuis le menu principal)
+
+bien séparer :
+
+questions officielles
+
+questions proposées
+
+
+
+
+---
+
+3. Correction du menu des favoris
+
+Le système de favoris doit être amélioré :
+
+Avant d’afficher les favoris :
+
+proposer d’abord les matières
+
+
+Ensuite :
+
+afficher les favoris par matière
+
+
+Dans les favoris :
+
+Modifier l’affichage des boutons :
+
+Bouton 1 : 📖 Afficher la question
+
+Bouton 2 : un bouton combiné contenant :
+
+numéro du cours
+
+matière
+
+
+
+Exemple : “Cours 5 - Fiqh”
+
+
+---
+
+4. Problème d’alignement RTL (arabe)
+
+Dans le menu initial (choix de matière) :
+
+tout est actuellement aligné à gauche
+
+il faut corriger pour que tout soit aligné à droite (RTL complet)
+
+tous les menus doivent être cohérents en arabe
+
+
+
+---
+
+5. Correction du classement
+
+Dans le classement des élèves :
+
+Modifier l’affichage du score :
+
+format obligatoire : nombre de réponses correctes / nombre total de questions
+
+
+Exemple : 120 / 300
+
+
+---
+
+6. Modification du mode chrono
+
+Le mode chrono doit être entièrement revu :
+
+Nouveau fonctionnement :
+
+l’utilisateur choisit le temps par question (ex : 10s, 20s, 30s, etc.)
+
+chaque question a un timer individuel
+
+
+Comportement :
+
+si le temps expire → la question disparaît automatiquement et on passe à la suivante
+
+si l’utilisateur répond avant la fin → passage immédiat à la question suivante
+
+
+
+---
+
+7. Navigation dans le mode examen (et autres modes sauf chrono)
+
+Ajouter une navigation complète :
+
+Dans le mode examen (et tous les modes sauf chrono) :
+
+bouton ➡️ question suivante
+
+bouton ⬅️ question précédente
+
+bouton ✏️ modifier la réponse
+
+
+Fonctionnement :
+
+permettre de revenir en arrière
+
+permettre de corriger une réponse déjà donnée
+
+garder la progression fluide
+
+
+
+---
+
+IMPORTANT
+
+Merci de :
+
+ne pas casser l’architecture actuelle
+
+optimiser les performances
+
+corriger uniquement les comportements demandés
+
+améliorer la cohérence UX globale
+
+respecter le RTL arabe sur toute l’interface
+
+séparer clairement :
+
+questions officielles
+
+questions proposées
+
+favoris
+
+système de score
+
+
+
+
+---

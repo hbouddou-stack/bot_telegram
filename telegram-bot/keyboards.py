@@ -112,11 +112,10 @@ def exam_topic_mode_kb(subject: str):
 
 
 def topic_multi_select_kb(subject: str, selected: set, courses: list):
-    """Sélection multiple de thèmes avec cases à cocher."""
     rows = []
     for c in courses:
-        cn   = c["course_number"]
-        mark = "✅" if cn in selected else "⬜"
+        cn    = c["course_number"]
+        mark  = "✅" if cn in selected else "⬜"
         count = course_question_count(cn)
         label = f"{mark} {c['name']}  ({count}✦)"
         rows.append([InlineKeyboardButton(text=label, callback_data=f"etoggle_{subject}_{cn}")])
@@ -138,7 +137,7 @@ def course_number_grid_kb(subject: str):
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-# ── اختيار النطاق (موضوع واحد via topic) ─────────────────────────────────────
+# ── اختيار النطاق ─────────────────────────────────────────────────────────────
 
 def exam_scope_kb(subject: str):
     return InlineKeyboardMarkup(inline_keyboard=[
@@ -197,7 +196,6 @@ def question_count_kb(context: str):
 
 
 def quick_exam_count_kb(context: str):
-    """Sélection du nombre pour l'accès direct au mode examen officiel."""
     return InlineKeyboardMarkup(inline_keyboard=[
         [
             InlineKeyboardButton(text="5  أسئلة",      callback_data=f"qdirect_5_{context}"),
@@ -206,6 +204,23 @@ def quick_exam_count_kb(context: str):
         ],
         [InlineKeyboardButton(text="📋 جميع الأسئلة",  callback_data=f"qdirect_all_{context}")],
         [InlineKeyboardButton(text="رجوع ▶️",           callback_data="menu_exam_direct")],
+    ])
+
+
+# ── وقت الكرونو لكل سؤال ─────────────────────────────────────────────────────
+
+def chrono_time_kb(context: str):
+    """Time selection before starting chrono exam."""
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="⚡ 10 ثوانٍ",   callback_data=f"echrono_t_10_{context}"),
+            InlineKeyboardButton(text="🕐 20 ثانية",   callback_data=f"echrono_t_20_{context}"),
+        ],
+        [
+            InlineKeyboardButton(text="🕑 30 ثانية",   callback_data=f"echrono_t_30_{context}"),
+            InlineKeyboardButton(text="🕔 60 ثانية",   callback_data=f"echrono_t_60_{context}"),
+        ],
+        [InlineKeyboardButton(text="رجوع ▶️",          callback_data="menu_exams")],
     ])
 
 
@@ -232,6 +247,35 @@ def answer_kb(q_id: int, choices: dict):
             callback_data=f"answer_{q_id}_{letter}"
         )])
     rows.append([InlineKeyboardButton(text="⭐ أحفظ هذا السؤال في مفضلتي", callback_data=f"fav_add_{q_id}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def exam_question_nav_kb(q_id: int, choices: dict, current_idx: int, total: int,
+                          answered_count: int, is_answered: bool = False, chosen: str = None):
+    """Keyboard for exam mode with free navigation and answer modification."""
+    rows = []
+    for letter, text in choices.items():
+        if is_answered and letter == chosen:
+            btn_text = f"✓ {letter}. {text}"
+        else:
+            btn_text = f"{letter}. {text}"
+        rows.append([InlineKeyboardButton(text=btn_text, callback_data=f"answer_{q_id}_{letter}")])
+
+    rows.append([InlineKeyboardButton(text="⭐ حفظ في المفضلة", callback_data=f"fav_add_{q_id}")])
+
+    nav = []
+    if current_idx > 0:
+        nav.append(InlineKeyboardButton(text="السابق ▶️", callback_data="exam_prev"))
+    if current_idx < total - 1:
+        nav.append(InlineKeyboardButton(text="◀️ التالي", callback_data="exam_next"))
+    if nav:
+        rows.append(nav)
+
+    rows.append([InlineKeyboardButton(
+        text=f"🏁 إنهاء وإظهار النتيجة ({answered_count}/{total})",
+        callback_data="exam_submit"
+    )])
+
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -336,9 +380,10 @@ def student_corner_kb():
             InlineKeyboardButton(text="💡 اقترح تحسيناً",           callback_data="corner_improvement"),
         ],
         [
-            InlineKeyboardButton(text="⭐ أترك تقييماً",            callback_data="corner_review"),
-            InlineKeyboardButton(text="رجوع ▶️",                    callback_data="back_main"),
+            InlineKeyboardButton(text="📋 اقتراحاتي",               callback_data="corner_my_proposals"),
+            InlineKeyboardButton(text="⭐ تقييم",                   callback_data="corner_review"),
         ],
+        [InlineKeyboardButton(text="رجوع ▶️",                       callback_data="back_main")],
     ])
 
 
@@ -424,16 +469,35 @@ def proposal_action_kb(proposal_id: int):
     ])
 
 
-# ── المفضلة ───────────────────────────────────────────────────────────────────
+# ── المفضلة — اختيار المادة أولاً ────────────────────────────────────────────
 
-def favorites_list_kb(question_ids: list):
+def favorites_subjects_kb(subjects_with_counts: dict):
+    """Show subjects that have favorites, with counts."""
     rows = []
-    for i, qid in enumerate(question_ids, 1):
-        rows.append([
-            InlineKeyboardButton(text=f"🗑️ حذف",          callback_data=f"fav_del_{qid}"),
-            InlineKeyboardButton(text=f"📖 السؤال {i}",    callback_data=f"fav_view_{qid}"),
-        ])
+    for subj, count in subjects_with_counts.items():
+        emoji = SUBJECT_EMOJI.get(subj, "📚")
+        name  = SUBJECT_SHORT.get(subj, subj)
+        rows.append([InlineKeyboardButton(
+            text=f"{emoji} {name}  ({count} سؤال)",
+            callback_data=f"fav_subj_{subj}"
+        )])
     rows.append([InlineKeyboardButton(text="🏠 القائمة الرئيسية", callback_data="back_main")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def favorites_list_kb(questions: list, back_cb: str = "menu_favorites"):
+    """Display a list of favorite question dicts with sequential numbering."""
+    rows = []
+    for i, q in enumerate(questions, 1):
+        qid = q["id"]
+        cn   = q.get("course_number", "?")
+        subj = SUBJECT_SHORT.get(q.get("subject", ""), "")
+        info = f"درس {cn}" + (f" — {subj}" if subj else "")
+        rows.append([
+            InlineKeyboardButton(text="🗑️ حذف",             callback_data=f"fav_del_{qid}"),
+            InlineKeyboardButton(text=f"📖 س{i} | {info}",  callback_data=f"fav_view_{qid}"),
+        ])
+    rows.append([InlineKeyboardButton(text="رجوع ▶️", callback_data=back_cb)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 

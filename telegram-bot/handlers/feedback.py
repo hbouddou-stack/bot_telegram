@@ -2,7 +2,7 @@ from aiogram import Router, F
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
-from database import save_feedback
+from database import save_feedback, get_user_proposals
 from keyboards import (
     student_corner_kb, corner_cancel_kb, back_main_kb,
     faq_menu_kb, faq_back_kb,
@@ -86,6 +86,10 @@ class FeedbackState(StatesGroup):
 
 # ── فتح ركن الطالب ────────────────────────────────────────────────────────────
 
+STATUS_ICONS  = {"pending": "⏳", "accepted": "✅", "rejected": "❌"}
+STATUS_LABELS = {"pending": "بانتظار المراجعة", "accepted": "مقبول ✅", "rejected": "مرفوض ❌"}
+
+
 @router.callback_query(F.data == "menu_corner")
 async def menu_corner(callback: CallbackQuery, state: FSMContext):
     await state.clear()
@@ -125,6 +129,35 @@ async def faq_answer(callback: CallbackQuery):
         f"{answer}",
         reply_markup=faq_back_kb()
     )
+
+
+# ── اقتراحاتي ────────────────────────────────────────────────────────────────
+
+@router.callback_query(F.data == "corner_my_proposals")
+async def corner_my_proposals(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
+    proposals = await get_user_proposals(callback.from_user.id)
+
+    if not proposals:
+        await callback.message.edit_text(
+            "📋 لم تقترح أي سؤال بعد.\n\n"
+            "💡 يمكنك اقتراح أسئلة جديدة من ركن الطالب — سيتمّ مراجعتها من قِبل الإدارة.",
+            reply_markup=back_main_kb()
+        )
+        return
+
+    text = f"📋 اقتراحاتك ({len(proposals)} سؤال)\n━━━━━━━━━━━━━━━━━━━━━━\n"
+    for i, p in enumerate(proposals[:10], 1):
+        status = p["status"]
+        icon   = STATUS_ICONS.get(status, "❓")
+        label  = STATUS_LABELS.get(status, status)
+        q_text = p["question"][:60] + ("..." if len(p["question"]) > 60 else "")
+        text  += f"\n{i}. {q_text}\n   {icon} {label}\n"
+
+    if len(proposals) > 10:
+        text += f"\n... و{len(proposals) - 10} اقتراح آخر"
+
+    await callback.message.edit_text(text, reply_markup=back_main_kb())
 
 
 # ── اختيار نوع الملاحظة ──────────────────────────────────────────────────────

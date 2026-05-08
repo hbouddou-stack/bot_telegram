@@ -14,6 +14,8 @@ from keyboards import admin_menu_kb, back_main_kb, proposal_action_kb, broadcast
 from utils import subject_name, score_percentage, format_date
 from data.mock_data import QUESTIONS_OFFICIELLES, SUBJECTS
 
+TOTAL_QUESTIONS = len(QUESTIONS_OFFICIELLES)
+
 router = Router()
 
 
@@ -339,7 +341,7 @@ async def admin_leaderboard(callback: CallbackQuery):
             name   = r["first_name"] or "مجهول"
             uname  = f" (@{r['username']})" if r["username"] else ""
             score  = r["unique_correct"]
-            text  += f"{medal} {gender} {name}{uname} — {score} سؤال\n"
+            text  += f"{medal} {gender} {name}{uname} — {score} / {TOTAL_QUESTIONS}\n"
 
     await callback.message.edit_text(text, reply_markup=back_main_kb())
 
