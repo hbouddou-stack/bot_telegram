@@ -7,7 +7,8 @@ from keyboards import (
     subjects_kb, exam_nav_mode_kb, exam_scope_kb, course_number_grid_kb,
     courses_kb, courses_range_from_kb,
     courses_range_to_kb, question_count_kb, exam_type_kb,
-    answer_kb, next_question_kb, end_exam_kb, main_menu_kb
+    answer_kb, next_question_kb, end_exam_kb, end_exam_with_review_kb,
+    exam_review_nav_kb, main_menu_kb
 )
 from utils import (
     get_questions_for_course, get_questions_for_course_range,
@@ -21,6 +22,9 @@ router = Router()
 
 # Sessions d'examen en mémoire : {user_id: session_dict}
 exam_sessions = {}
+
+# Sessions de révision post-امتحان : {user_id: review_dict}
+review_sessions = {}
 
 
 # ── Navigation principale ────────────────────────────────────────────────────
@@ -223,6 +227,7 @@ async def exam_type_selected(callback: CallbackQuery):
         "start_time": time.time(),
         "answered": set(),
         "subject": questions[0]["subject"],
+        "answers": {},          # {q_id: chosen_letter} — used for exam mode review
     }
 
     await _send_question(callback, user_id)
@@ -280,8 +285,10 @@ async def _send_question(callback: CallbackQuery, user_id: int):
         time_info = f"⏱️ الوقت: {elapsed} ثانية\n"
 
     course_info = f"📖 الدرس {q['course_number']}\n" if "course_number" in q else ""
+    exam_banner = "📝 وضع الامتحان الرسمي\n" if mode == "exam" else ""
 
     text = (
+        f"{exam_banner}"
         f"📝 السؤال {idx + 1} من {total}\n"
         f"{course_info}"
         f"{time_info}"
@@ -316,35 +323,70 @@ async def handle_answer(callback: CallbackQuery):
         await callback.answer("خطأ في السؤال.")
         return
 
-    user = await get_user(user_id)
-    gender = user["gender"] if user else None
     correct = q["correct"]
     correct_text = q["choices"][correct]
     explanation = q.get("explanation", "")
+    mode = session["mode"]
+
+    # تسجيل الإجابة دائماً (يُستخدم في المراجعة)
+    session["answers"][q_id] = chosen
 
     if chosen == correct:
         session["correct"] += 1
         await clear_user_error(user_id, q_id)
-        feedback = praise_message(gender)
-        result_text = f"✅ {feedback}\n\n💡 {explanation}" if explanation else f"✅ {feedback}"
     else:
         session["wrong"] += 1
         await save_user_error(user_id, q_id, q["subject"], chosen)
-        feedback = wrong_message(gender, correct, correct_text)
-        result_text = f"{feedback}\n\n💡 {explanation}" if explanation else feedback
 
     session["index"] += 1
     current = session["index"]
     total = len(session["questions"])
 
+    # ── وضع الامتحان الرسمي — لا يظهر الجواب الصحيح أثناء الامتحان ──────────
+    if mode == "exam":
+        if current >= total:
+            review_sessions[user_id] = {
+                "questions": list(session["questions"]),
+                "answers": dict(session["answers"]),
+                "index": 0,
+            }
+            result_text = _build_result_text(session)
+            await _finalize_exam(user_id)
+            await callback.message.edit_text(
+                f"🏁 انتهى الامتحان!\n\n{result_text}",
+                reply_markup=end_exam_with_review_kb()
+            )
+        else:
+            await callback.message.edit_text(
+                f"✔️ تم تسجيل إجابتك\n"
+                f"━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"📌 تبقى {total - current} سؤال",
+                reply_markup=next_question_kb()
+            )
+        return
+
+    # ── الأوضاع العادية — يظهر التصحيح فوراً ────────────────────────────────
+    user = await get_user(user_id)
+    gender = user["gender"] if user else None
+
+    if chosen == correct:
+        fb = praise_message(gender)
+        result_text = f"✅ {fb}\n\n💡 {explanation}" if explanation else f"✅ {fb}"
+    else:
+        fb = wrong_message(gender, correct, correct_text)
+        result_text = f"{fb}\n\n💡 {explanation}" if explanation else fb
+
     if current >= total:
         await _finalize_exam(user_id)
-        text = f"{result_text}\n\n━━━━━━━━━━━━━━━━━━━━━━\n🏁 انتهى الاختبار! اضغط للنتيجة."
-        await callback.message.edit_text(text, reply_markup=end_exam_kb())
+        await callback.message.edit_text(
+            f"{result_text}\n\n━━━━━━━━━━━━━━━━━━━━━━\n🏁 انتهى الاختبار!",
+            reply_markup=end_exam_kb()
+        )
     else:
-        remaining = total - current
-        text = f"{result_text}\n\n━━━━━━━━━━━━━━━━━━━━━━\n📌 تبقى {remaining} سؤال"
-        await callback.message.edit_text(text, reply_markup=next_question_kb())
+        await callback.message.edit_text(
+            f"{result_text}\n\n━━━━━━━━━━━━━━━━━━━━━━\n📌 تبقى {total - current} سؤال",
+            reply_markup=next_question_kb()
+        )
 
 
 @router.callback_query(F.data == "next_q")
@@ -358,6 +400,32 @@ async def end_exam_early(callback: CallbackQuery):
     if exam_sessions.get(user_id):
         await _finalize_exam(user_id)
     await callback.message.edit_text("🚪 تم إنهاء الاختبار مبكراً.", reply_markup=end_exam_kb())
+
+
+# ── Helper : construire le texte de résultat ─────────────────────────────────
+
+def _build_result_text(session: dict) -> str:
+    correct = session["correct"]
+    wrong   = session["wrong"]
+    total   = correct + wrong
+    score   = int(score_percentage(correct, total))
+    if score >= 90:   grade = "ممتاز 🌟"
+    elif score >= 75: grade = "جيد جداً ✅"
+    elif score >= 60: grade = "جيد 📈"
+    elif score >= 50: grade = "مقبول ⚠️"
+    else:             grade = "يحتاج مراجعة ❌"
+    elapsed    = int(time.time() - session["start_time"])
+    mins, secs = elapsed // 60, elapsed % 60
+    return (
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"❓ عدد الأسئلة: {total}\n"
+        f"✅ إجابات صحيحة: {correct}\n"
+        f"❌ إجابات خاطئة: {wrong}\n"
+        f"📊 النتيجة: {score}%\n"
+        f"🏆 التقدير: {grade}\n"
+        f"⏱️ الوقت: {mins}د {secs}ث\n"
+        "━━━━━━━━━━━━━━━━━━━━━━"
+    )
 
 
 # ── Finalisation ──────────────────────────────────────────────────────────────
@@ -404,6 +472,7 @@ async def _show_results(callback: CallbackQuery, user_id: int):
         "chrono": "⏱️ كرونو",
         "random": "🎲 عشوائي",
         "errors": "❌ مراجعة أخطاء",
+        "exam":   "📝 امتحان رسمي",
     }
     mode_label = mode_names.get(session["mode"], session["mode"])
     elapsed = int(time.time() - session["start_time"])
@@ -424,3 +493,102 @@ async def _show_results(callback: CallbackQuery, user_id: int):
 
     await _finalize_exam(user_id)
     await callback.message.edit_text(text, reply_markup=end_exam_kb())
+
+
+# ── مراجعة وضع الامتحان سؤالاً بسؤال ────────────────────────────────────────
+
+@router.callback_query(F.data == "review_start")
+async def review_start(callback: CallbackQuery):
+    user_id = callback.from_user.id
+    review = review_sessions.get(user_id)
+    if not review:
+        await callback.answer("لا توجد بيانات مراجعة. أعد الامتحان أولاً.", show_alert=True)
+        return
+    review["index"] = 0
+    await _show_review_question(callback, user_id)
+
+
+@router.callback_query(F.data == "rev_next")
+async def review_next(callback: CallbackQuery):
+    user_id = callback.from_user.id
+    review = review_sessions.get(user_id)
+    if not review:
+        await callback.answer("انتهت جلسة المراجعة.")
+        return
+    review["index"] = min(review["index"] + 1, len(review["questions"]) - 1)
+    await _show_review_question(callback, user_id)
+
+
+@router.callback_query(F.data == "rev_prev")
+async def review_prev(callback: CallbackQuery):
+    user_id = callback.from_user.id
+    review = review_sessions.get(user_id)
+    if not review:
+        await callback.answer("انتهت جلسة المراجعة.")
+        return
+    review["index"] = max(review["index"] - 1, 0)
+    await _show_review_question(callback, user_id)
+
+
+async def _show_review_question(callback: CallbackQuery, user_id: int):
+    review = review_sessions.get(user_id)
+    if not review:
+        return
+    idx       = review["index"]
+    questions = review["questions"]
+    total     = len(questions)
+    q         = questions[idx]
+    chosen    = review["answers"].get(q["id"])
+    correct   = q["correct"]
+    explanation = q.get("explanation", "")
+
+    is_correct   = chosen == correct
+    status_icon  = "✅" if is_correct else "❌"
+    status_text  = "إجابة صحيحة" if is_correct else "إجابة خاطئة"
+    course_info  = f"📖 الدرس {q['course_number']} | " if "course_number" in q else ""
+
+    lines = [
+        f"🔍 مراجعة الامتحان — السؤال {idx + 1} من {total}",
+        f"{course_info}{status_icon} {status_text}",
+        "━━━━━━━━━━━━━━━━━━━━━━",
+        q["question"],
+        "",
+    ]
+    for letter, opt_text in q["choices"].items():
+        if letter == chosen and letter == correct:
+            lines.append(f"✅ {letter}. {opt_text}")
+        elif letter == chosen:
+            lines.append(f"❌ {letter}. {opt_text}  ← إجابتك")
+        elif letter == correct:
+            lines.append(f"✔️ {letter}. {opt_text}  ← الصواب")
+        else:
+            lines.append(f"    {letter}. {opt_text}")
+    if explanation:
+        lines.append(f"\n💡 {explanation}")
+
+    await callback.message.edit_text(
+        "\n".join(lines),
+        reply_markup=exam_review_nav_kb(idx, total)
+    )
+
+
+@router.callback_query(F.data == "review_result")
+async def review_back_to_result(callback: CallbackQuery):
+    user_id = callback.from_user.id
+    review  = review_sessions.get(user_id)
+    if review:
+        total   = len(review["questions"])
+        correct = sum(
+            1 for q in review["questions"]
+            if review["answers"].get(q["id"]) == q["correct"]
+        )
+        score = int(score_percentage(correct, total))
+        text  = (
+            f"🏁 نتيجة الامتحان\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"✅ {correct}/{total} — {score}%\n"
+            "━━━━━━━━━━━━━━━━━━━━━━"
+        )
+    else:
+        text = "🏁 انتهت المراجعة."
+    await callback.message.edit_text(text, reply_markup=end_exam_with_review_kb())

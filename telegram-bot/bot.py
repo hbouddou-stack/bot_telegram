@@ -24,19 +24,13 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-async def main():
-    logger.info("Initializing database...")
-    await init_db()
-    logger.info("Database ready.")
-
+def _build_dispatcher() -> tuple:
     bot = Bot(
         token=TOKEN,
-        default=DefaultBotProperties(parse_mode=ParseMode.HTML)
+        default=DefaultBotProperties(parse_mode=ParseMode.HTML),
     )
-
     storage = MemoryStorage()
     dp = Dispatcher(storage=storage)
-
     dp.include_router(start.router)
     dp.include_router(exam.router)
     dp.include_router(stats.router)
@@ -44,10 +38,43 @@ async def main():
     dp.include_router(propose.router)
     dp.include_router(feedback.router)
     dp.include_router(admin.router)
+    return bot, dp
 
-    logger.info("Starting bot polling...")
-    await bot.delete_webhook(drop_pending_updates=True)
-    await dp.start_polling(bot)
+
+async def _run_once():
+    """Start polling — exits on clean stop or raises on network error."""
+    bot, dp = _build_dispatcher()
+    try:
+        await bot.delete_webhook(drop_pending_updates=True)
+        await dp.start_polling(bot, handle_signals=False)
+    finally:
+        await bot.session.close()
+
+
+async def main():
+    logger.info("Initializing database...")
+    await init_db()
+    logger.info("Database ready.")
+
+    backoff = 5          # seconds to wait before first retry
+    max_backoff = 120    # cap at 2 minutes
+
+    while True:
+        try:
+            logger.info("Starting bot polling...")
+            await _run_once()
+            logger.info("Polling stopped cleanly — restarting immediately.")
+            backoff = 5  # reset after clean run
+        except asyncio.CancelledError:
+            logger.info("Bot cancelled — shutting down.")
+            break
+        except Exception as exc:
+            logger.error(
+                "Bot crashed: %s — reconnecting in %ds...",
+                exc, backoff
+            )
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2, max_backoff)
 
 
 if __name__ == "__main__":

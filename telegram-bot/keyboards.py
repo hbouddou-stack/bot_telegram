@@ -162,11 +162,12 @@ def question_count_kb(context: str):
 
 def exam_type_kb(context: str):
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📘 أبدأ الاختبار العادي",        callback_data=f"etype_normal_{context}")],
-        [InlineKeyboardButton(text="⏱️ أتحدى نفسي بالتوقيت",        callback_data=f"etype_chrono_{context}")],
-        [InlineKeyboardButton(text="🎲 أختبر بترتيب عشوائي",        callback_data=f"etype_random_{context}")],
-        [InlineKeyboardButton(text="❌ أراجع أخطائي فقط",           callback_data=f"etype_errors_{context}")],
-        [InlineKeyboardButton(text="🔙 أعود للخلف",                  callback_data="menu_exams")],
+        [InlineKeyboardButton(text="📘 أبدأ الاختبار العادي",          callback_data=f"etype_normal_{context}")],
+        [InlineKeyboardButton(text="⏱️ أتحدى نفسي بالتوقيت",          callback_data=f"etype_chrono_{context}")],
+        [InlineKeyboardButton(text="🎲 أختبر بترتيب عشوائي",          callback_data=f"etype_random_{context}")],
+        [InlineKeyboardButton(text="❌ أراجع أخطائي فقط",             callback_data=f"etype_errors_{context}")],
+        [InlineKeyboardButton(text="📝 أدخل وضع الامتحان الرسمي",    callback_data=f"etype_exam_{context}")],
+        [InlineKeyboardButton(text="🔙 أعود للخلف",                    callback_data="menu_exams")],
     ])
 
 
@@ -196,6 +197,33 @@ def end_exam_kb():
         [InlineKeyboardButton(text="🔄 أبدأ اختباراً جديداً",     callback_data="menu_exams")],
         [InlineKeyboardButton(text="🏠 أعود للقائمة الرئيسية",    callback_data="back_main")],
     ])
+
+
+def end_exam_with_review_kb():
+    """Résultats après وضع الامتحان — avec bouton de révision question par question."""
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔍 أراجع إجاباتي سؤالاً بسؤال", callback_data="review_start")],
+        [InlineKeyboardButton(text="📊 أرى إحصائياتي",              callback_data="menu_stats")],
+        [InlineKeyboardButton(text="🔄 أبدأ اختباراً جديداً",       callback_data="menu_exams")],
+        [InlineKeyboardButton(text="🏠 أعود للقائمة الرئيسية",      callback_data="back_main")],
+    ])
+
+
+def exam_review_nav_kb(current: int, total: int):
+    """Navigation pendant la révision question par question."""
+    nav = []
+    if current > 0:
+        nav.append(InlineKeyboardButton(text="◀️ السابق", callback_data="rev_prev"))
+    if current < total - 1:
+        nav.append(InlineKeyboardButton(text="التالي ▶️", callback_data="rev_next"))
+    rows = []
+    if nav:
+        rows.append(nav)
+    rows.append([
+        InlineKeyboardButton(text="🏁 أعود للنتيجة",        callback_data="review_result"),
+        InlineKeyboardButton(text="🏠 القائمة الرئيسية",    callback_data="back_main"),
+    ])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 # ── الإحصائيات ───────────────────────────────────────────────────────────────
