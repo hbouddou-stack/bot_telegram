@@ -55,6 +55,7 @@ def main_menu_kb():
             InlineKeyboardButton(text="⭐ أتصفح مفضلتي",       callback_data="menu_favorites"),
         ],
         [InlineKeyboardButton(text="➕ أقترح سؤالاً",          callback_data="menu_propose")],
+        [InlineKeyboardButton(text="📬 ركن الطالب",             callback_data="menu_corner")],
     ])
 
 
@@ -83,10 +84,10 @@ def subjects_kb(prefix: str = "exam_subj"):
 # ── اختيار طريقة التنقل (رقم الدرس أو الموضوع) ──────────────────────────────
 
 def exam_nav_mode_kb(subject: str):
-    """Écran intermédiaire : naviguer par numéro de cours ou par thème."""
+    """Écran intermédiaire : naviguer par thème ou par numéro de cours."""
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🔢 أختار حسب رقم الدرس",   callback_data=f"enav_number_{subject}")],
         [InlineKeyboardButton(text="📌 أختار حسب الموضوع",     callback_data=f"enav_topic_{subject}")],
+        [InlineKeyboardButton(text="🔢 أختار حسب رقم الدرس",   callback_data=f"enav_number_{subject}")],
         [InlineKeyboardButton(text="🔙 أعود للمواد",            callback_data="menu_exams")],
     ])
 
@@ -224,6 +225,23 @@ def back_stats_kb():
     ])
 
 
+# ── ركن الطالب ───────────────────────────────────────────────────────────────
+
+def student_corner_kb():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🚨 أُبلّغ عن مشكلة",            callback_data="corner_problem")],
+        [InlineKeyboardButton(text="💡 أقترح تحسيناً",              callback_data="corner_improvement")],
+        [InlineKeyboardButton(text="⭐ أترك تقييماً",               callback_data="corner_review")],
+        [InlineKeyboardButton(text="🔙 أعود للقائمة الرئيسية",      callback_data="back_main")],
+    ])
+
+
+def corner_cancel_kb():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="❌ أتراجع",                     callback_data="menu_corner")],
+    ])
+
+
 # ── لوحة الإدارة ─────────────────────────────────────────────────────────────
 
 def admin_menu_kb():
@@ -234,6 +252,7 @@ def admin_menu_kb():
         [InlineKeyboardButton(text="👤 أتابع الطلاب",                callback_data="admin_students")],
         [InlineKeyboardButton(text="👥 أرى الإحصاء حسب الجنس",      callback_data="admin_gender_stats")],
         [InlineKeyboardButton(text="📝 أراجع الأسئلة المقترحة",      callback_data="admin_proposals")],
+        [InlineKeyboardButton(text="📬 أرى ملاحظات الطلاب",         callback_data="admin_feedback")],
         [InlineKeyboardButton(text="🔙 أعود للقائمة الرئيسية",       callback_data="back_main")],
     ])
 

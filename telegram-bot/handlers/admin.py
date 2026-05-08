@@ -4,7 +4,8 @@ from aiogram.filters import Command
 from aiogram.types import Message, CallbackQuery
 from database import (
     get_global_admin_stats, get_stats_by_gender, get_top_error_questions,
-    get_all_users, get_pending_proposals, update_proposal_status, get_user_count
+    get_all_users, get_pending_proposals, update_proposal_status, get_user_count,
+    get_all_feedback, get_feedback_count_by_type
 )
 from keyboards import admin_menu_kb, back_main_kb, proposal_action_kb
 from utils import subject_name, score_percentage, format_date
@@ -231,3 +232,50 @@ async def reject_proposal(callback: CallbackQuery):
     await update_proposal_status(prop_id, "rejected")
     await callback.answer("❌ تم رفض الاقتراح.")
     await admin_proposals(callback)
+
+
+@router.callback_query(F.data == "admin_feedback")
+async def admin_feedback(callback: CallbackQuery):
+    if not is_admin(callback.from_user.username):
+        await callback.answer("⛔ ليس لديك صلاحية.")
+        return
+
+    counts = await get_feedback_count_by_type()
+    rows = await get_all_feedback(limit=15)
+
+    type_labels = {
+        "problem":     "🚨 مشاكل",
+        "improvement": "💡 تحسينات",
+        "review":      "⭐ تقييمات",
+    }
+
+    summary = ""
+    for row in counts:
+        label = type_labels.get(row["feedback_type"], row["feedback_type"])
+        summary += f"  {label}: {row['cnt']}\n"
+
+    if not summary:
+        summary = "  لا توجد ملاحظات بعد.\n"
+
+    text = (
+        "📬 ملاحظات الطلاب\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"{summary}"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+    )
+
+    if not rows:
+        text += "لا توجد رسائل حتى الآن."
+    else:
+        for r in rows:
+            label = type_labels.get(r["feedback_type"], r["feedback_type"])
+            name = r["first_name"] or "مجهول"
+            uname = f"@{r['username']}" if r["username"] else ""
+            date = r["created_at"][:10] if r["created_at"] else ""
+            text += f"\n{label} — {name} {uname} [{date}]\n{r['content']}\n"
+
+    # Telegram limit: 4096 chars
+    if len(text) > 4000:
+        text = text[:3990] + "\n..."
+
+    await callback.message.edit_text(text, reply_markup=back_main_kb())

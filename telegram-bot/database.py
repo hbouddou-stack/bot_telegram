@@ -75,6 +75,18 @@ async def init_db():
                 FOREIGN KEY(user_id) REFERENCES users(telegram_id)
             )
         """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS student_feedback (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER,
+                first_name TEXT,
+                username TEXT,
+                feedback_type TEXT,
+                content TEXT,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY(user_id) REFERENCES users(telegram_id)
+            )
+        """)
         await db.commit()
 
 
@@ -295,3 +307,32 @@ async def get_user_count():
         async with db.execute("SELECT COUNT(*) FROM users") as cursor:
             row = await cursor.fetchone()
             return row[0]
+
+
+async def save_feedback(user_id: int, first_name: str, username: str,
+                        feedback_type: str, content: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            INSERT INTO student_feedback (user_id, first_name, username, feedback_type, content)
+            VALUES (?, ?, ?, ?, ?)
+        """, (user_id, first_name, username or "", feedback_type, content))
+        await db.commit()
+
+
+async def get_all_feedback(limit: int = 20):
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("""
+            SELECT * FROM student_feedback ORDER BY created_at DESC LIMIT ?
+        """, (limit,)) as cursor:
+            return await cursor.fetchall()
+
+
+async def get_feedback_count_by_type():
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("""
+            SELECT feedback_type, COUNT(*) as cnt
+            FROM student_feedback GROUP BY feedback_type
+        """) as cursor:
+            return await cursor.fetchall()

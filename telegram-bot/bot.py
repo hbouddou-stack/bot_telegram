@@ -9,7 +9,7 @@ from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
 
 from database import init_db
-from handlers import start, exam, stats, errors_favorites, propose, admin
+from handlers import start, exam, stats, errors_favorites, propose, admin, feedback
 
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 if not TOKEN:
@@ -42,6 +42,7 @@ async def main():
     dp.include_router(stats.router)
     dp.include_router(errors_favorites.router)
     dp.include_router(propose.router)
+    dp.include_router(feedback.router)
     dp.include_router(admin.router)
 
     logger.info("Starting bot polling...")
