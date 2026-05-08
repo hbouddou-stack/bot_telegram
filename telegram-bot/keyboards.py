@@ -84,19 +84,18 @@ def subjects_kb(prefix: str = "exam_subj"):
 # ── اختيار طريقة التنقل (رقم الدرس أو الموضوع) ──────────────────────────────
 
 def exam_nav_mode_kb(subject: str):
-    """Écran intermédiaire : naviguer par thème ou par numéro de cours."""
+    """Écran intermédiaire : naviguer par numéro de cours ou par thème."""
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📌 أختار حسب الموضوع",     callback_data=f"enav_topic_{subject}")],
         [InlineKeyboardButton(text="🔢 أختار حسب رقم الدرس",   callback_data=f"enav_number_{subject}")],
+        [InlineKeyboardButton(text="📌 أختار حسب الموضوع",     callback_data=f"enav_topic_{subject}")],
         [InlineKeyboardButton(text="🔙 أعود للمواد",            callback_data="menu_exams")],
     ])
 
 
 def course_number_grid_kb(subject: str):
-    """Grille compacte des numéros de cours (5 par ligne, max 15)."""
-    courses = COURSES_BY_SUBJECT.get(subject, [])
-    numbers = [c["course_number"] for c in courses][:15]
-    rows = _number_grid(numbers, f"egridcn", cols=5)
+    """Grille fixe 1→15 (5 par ligne)."""
+    numbers = list(range(1, 16))
+    rows = _number_grid(numbers, "egridcn", cols=5)
     rows.append([InlineKeyboardButton(text="🔙 أعود للخلف", callback_data=f"exam_subj_{subject}")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -253,7 +252,17 @@ def admin_menu_kb():
         [InlineKeyboardButton(text="👥 أرى الإحصاء حسب الجنس",      callback_data="admin_gender_stats")],
         [InlineKeyboardButton(text="📝 أراجع الأسئلة المقترحة",      callback_data="admin_proposals")],
         [InlineKeyboardButton(text="📬 أرى ملاحظات الطلاب",         callback_data="admin_feedback")],
+        [InlineKeyboardButton(text="📢 أبث رسالة لجميع الطلاب",     callback_data="admin_broadcast")],
         [InlineKeyboardButton(text="🔙 أعود للقائمة الرئيسية",       callback_data="back_main")],
+    ])
+
+
+def broadcast_confirm_kb():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="✅ أؤكد الإرسال",   callback_data="broadcast_confirm"),
+            InlineKeyboardButton(text="❌ أتراجع",         callback_data="admin_panel"),
+        ],
     ])
 
 

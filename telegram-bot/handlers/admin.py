@@ -1,17 +1,25 @@
+import asyncio
 import os
-from aiogram import Router, F
+from aiogram import Router, F, Bot
 from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import Message, CallbackQuery
 from database import (
     get_global_admin_stats, get_stats_by_gender, get_top_error_questions,
     get_all_users, get_pending_proposals, update_proposal_status, get_user_count,
-    get_all_feedback, get_feedback_count_by_type
+    get_all_feedback, get_feedback_count_by_type, get_all_user_ids
 )
-from keyboards import admin_menu_kb, back_main_kb, proposal_action_kb
+from keyboards import admin_menu_kb, back_main_kb, proposal_action_kb, broadcast_confirm_kb
 from utils import subject_name, score_percentage, format_date
 from data.mock_data import QUESTIONS_OFFICIELLES, SUBJECTS
 
 router = Router()
+
+
+class BroadcastState(StatesGroup):
+    typing   = State()
+    confirm  = State()
 
 ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "Janatlfirdaous").lstrip("@")
 
@@ -232,6 +240,84 @@ async def reject_proposal(callback: CallbackQuery):
     await update_proposal_status(prop_id, "rejected")
     await callback.answer("❌ تم رفض الاقتراح.")
     await admin_proposals(callback)
+
+
+@router.callback_query(F.data == "admin_broadcast")
+async def admin_broadcast_start(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.username):
+        await callback.answer("⛔ ليس لديك صلاحية.")
+        return
+    await state.set_state(BroadcastState.typing)
+    user_count = await get_user_count()
+    await callback.message.edit_text(
+        f"📢 بث رسالة لجميع الطلاب\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"👥 عدد المستلمين: {user_count} طالب\n\n"
+        "✏️ اكتب الرسالة التي تريد إرسالها:",
+        reply_markup=back_main_kb()
+    )
+
+
+@router.message(BroadcastState.typing)
+async def admin_broadcast_preview(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.username):
+        return
+    text = message.text.strip() if message.text else ""
+    if not text:
+        await message.answer("⚠️ الرجاء كتابة رسالة نصية.")
+        return
+    if len(text) > 3000:
+        await message.answer("⚠️ الرسالة طويلة جداً (الحد الأقصى 3000 حرف).")
+        return
+    await state.update_data(broadcast_text=text)
+    await state.set_state(BroadcastState.confirm)
+    await message.answer(
+        f"📋 معاينة الرسالة:\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"{text}\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━\n"
+        "هل تؤكد الإرسال لجميع الطلاب؟",
+        reply_markup=broadcast_confirm_kb()
+    )
+
+
+@router.callback_query(F.data == "broadcast_confirm")
+async def admin_broadcast_send(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.username):
+        await callback.answer("⛔ ليس لديك صلاحية.")
+        return
+    data = await state.get_data()
+    text = data.get("broadcast_text", "")
+    if not text:
+        await callback.answer("لا توجد رسالة.")
+        return
+    await state.clear()
+    user_ids = await get_all_user_ids()
+    bot: Bot = callback.bot
+    sent = 0
+    failed = 0
+    await callback.message.edit_text(
+        f"⏳ جاري الإرسال إلى {len(user_ids)} طالب..."
+    )
+    for uid in user_ids:
+        try:
+            await bot.send_message(
+                uid,
+                f"📢 رسالة من أكاديمية الإمام الباجي\n"
+                f"━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"{text}"
+            )
+            sent += 1
+        except Exception:
+            failed += 1
+        await asyncio.sleep(0.05)
+    await callback.message.edit_text(
+        f"✅ اكتمل البث\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"📨 تم الإرسال: {sent}\n"
+        f"❌ فشل الإرسال: {failed}",
+        reply_markup=admin_menu_kb()
+    )
 
 
 @router.callback_query(F.data == "admin_feedback")

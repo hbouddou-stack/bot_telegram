@@ -336,3 +336,10 @@ async def get_feedback_count_by_type():
             FROM student_feedback GROUP BY feedback_type
         """) as cursor:
             return await cursor.fetchall()
+
+
+async def get_all_user_ids() -> list:
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute("SELECT telegram_id FROM users") as cursor:
+            rows = await cursor.fetchall()
+            return [r[0] for r in rows]
