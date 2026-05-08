@@ -3,15 +3,16 @@ from aiogram.types import CallbackQuery, Message
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from database import save_proposed_question
-from keyboards import propose_subject_kb, propose_correct_kb, back_main_kb
+from keyboards import propose_subject_kb, propose_correct_kb, courses_kb, back_main_kb
 from utils import subject_name
-from data.mock_data import SUBJECTS
+from data.mock_data import SUBJECTS, COURSES
 
 router = Router()
 
 
 class ProposeQuestion(StatesGroup):
     subject        = State()
+    course_number  = State()
     topic          = State()
     lesson         = State()
     question       = State()
@@ -43,7 +44,26 @@ async def propose_subject(callback: CallbackQuery, state: FSMContext):
     await state.update_data(subject=subject)
     await callback.message.edit_text(
         f"📚 المادة: {subject_name(subject)}\n\n"
-        "اكتب اسم الموضوع:"
+        "اختر الدرس الذي يتعلق به السؤال:",
+        reply_markup=courses_kb(subject, prefix="propose_course", back_cb="menu_propose")
+    )
+    await state.set_state(ProposeQuestion.course_number)
+
+
+@router.callback_query(F.data.startswith("propose_course_"), ProposeQuestion.course_number)
+async def propose_course(callback: CallbackQuery, state: FSMContext):
+    try:
+        cn = int(callback.data.replace("propose_course_", ""))
+    except ValueError:
+        await callback.answer("رقم درس غير صحيح.")
+        return
+    # Find course name for confirmation
+    course_info = next((c for c in COURSES if c["course_number"] == cn), None)
+    course_name = course_info["name"] if course_info else f"الدرس {cn}"
+    await state.update_data(course_number=cn)
+    await callback.message.edit_text(
+        f"✅ الدرس المختار: {cn} — {course_name}\n\n"
+        "اكتب الموضوع الدقيق للسؤال (مثال: «أركان الصلاة»):"
     )
     await state.set_state(ProposeQuestion.topic)
 
@@ -51,7 +71,7 @@ async def propose_subject(callback: CallbackQuery, state: FSMContext):
 @router.message(ProposeQuestion.topic)
 async def propose_topic(message: Message, state: FSMContext):
     await state.update_data(topic=message.text.strip())
-    await message.answer("اكتب اسم الدرس:")
+    await message.answer("اكتب اسم الدرس أو العنوان الفرعي:")
     await state.set_state(ProposeQuestion.lesson)
 
 
@@ -115,13 +135,18 @@ async def propose_correct(callback: CallbackQuery, state: FSMContext):
     await state.clear()
 
     subj_name = subject_name(data.get("subject", ""))
+    cn = data.get("course_number", 0)
+    course_info = next((c for c in COURSES if c["course_number"] == cn), None)
+    course_name = course_info["name"] if course_info else ""
+
     await callback.message.edit_text(
         f"✅ شكراً جزيلاً على مساهمتك! 🙏\n"
         f"━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"📚 المادة: {subj_name}\n"
+        f"📚 المادة: {subj_name}"
+        + (f" — {course_name}" if course_name else "") + "\n"
         f"❓ السؤال: {data.get('question', '')}\n\n"
         "📨 تم إرسال اقتراحك إلى الإدارة بنجاح.\n\n"
-        "ستُعلَم بالقرار مباشرةً عبر الرسائل الخاصة إن شاء الله. 🌟\n\n"
-        "نشجّعك على الاستمرار في المساهمة لمساعدة زملائك الطلاب! 💪",
+        "ستُعلَم بالقرار مباشرةً عبر الرسائل الخاصة إن شاء الله. 🌟\n"
+        "نشجّعك على الاستمرار في المساهمة! 💪",
         reply_markup=back_main_kb()
     )

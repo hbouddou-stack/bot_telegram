@@ -7,8 +7,8 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import Message, CallbackQuery
 from database import (
     get_global_admin_stats, get_stats_by_gender, get_top_error_questions,
-    get_all_users, get_pending_proposals, update_proposal_full,
-    get_proposal_by_id, get_proposals_count_by_status,
+    get_all_users, get_pending_proposals, get_all_proposals_admin,
+    update_proposal_full, get_proposal_by_id, get_proposals_count_by_status,
     update_proposal_status, get_user_count,
     get_all_feedback, get_feedback_count_by_type, get_all_user_ids,
     get_leaderboard, get_pending_reports, update_report_status,
@@ -16,7 +16,7 @@ from database import (
 )
 from keyboards import (
     admin_menu_kb, back_main_kb, admin_proposal_action_kb,
-    broadcast_confirm_kb, admin_reports_list_kb,
+    admin_proposal_view_kb, broadcast_confirm_kb, admin_reports_list_kb,
 )
 from utils import subject_name, score_percentage, format_date
 from data.mock_data import QUESTIONS_OFFICIELLES, SUBJECTS
@@ -243,14 +243,31 @@ async def admin_feedback(callback: CallbackQuery):
 
 # ── Proposals Management ───────────────────────────────────────────────────────
 
-def _proposal_text(p, idx: int = 1, total: int = 1) -> str:
-    """Format a proposal for admin review."""
-    author = p["first_name"] or "مجهول"
+_STATUS_ICONS = {
+    "pending":           "⏳",
+    "accepted":          "✅",
+    "rejected":          "❌",
+    "accepted_modified": "✅🔧",
+}
+_STATUS_LABELS = {
+    "pending":           "بانتظار المراجعة",
+    "accepted":          "مقبولة",
+    "rejected":          "مرفوضة",
+    "accepted_modified": "مقبولة مع تعديل",
+}
+
+
+def _proposal_text(p, idx: int = 0, total: int = 1) -> str:
+    """Format a proposal for admin review (0-indexed idx)."""
+    status    = p["status"]
+    icon      = _STATUS_ICONS.get(status, "❓")
+    label     = _STATUS_LABELS.get(status, status)
+    author    = p["first_name"] or "مجهول"
     if p["username"]:
         author += f" (@{p['username']})"
     star_line = "⭐ <b>مساهمة مميزة</b>\n" if p["is_starred"] else ""
     text = (
-        f"📝 اقتراح سؤال [{idx}/{total}]\n"
+        f"📝 اقتراح [{idx + 1}/{total}] — {icon} {label}\n"
         f"━━━━━━━━━━━━━━━━━━━━━━\n"
         f"{star_line}"
         f"👤 المقترِح: {author}\n"
@@ -267,9 +284,14 @@ def _proposal_text(p, idx: int = 1, total: int = 1) -> str:
         f"✅ الإجابة الصحيحة: <b>{p['correct_answer']}</b>\n"
     )
     if p["admin_feedback"]:
-        text += f"\n💬 ملاحظة سابقة: {p['admin_feedback']}\n"
+        text += f"\n💬 ملاحظة الإدارة: {p['admin_feedback']}\n"
     if p["rejection_reason"]:
-        text += f"\n📝 سبب رفض سابق: {p['rejection_reason']}\n"
+        text += f"\n📝 سبب الرفض: {p['rejection_reason']}\n"
+    if status == "accepted_modified" and p["modified_question"]:
+        text += (
+            f"\n✏️ <b>النسخة المعدّلة:</b>\n{p['modified_question']}\n"
+            f"✅ الإجابة الصحيحة المعدّلة: <b>{p['modified_correct_answer']}</b>\n"
+        )
     return text
 
 
@@ -281,37 +303,62 @@ async def _notify_student(bot: Bot, user_id: int, text: str):
         pass
 
 
-@router.callback_query(F.data == "admin_proposals")
-async def admin_proposals(callback: CallbackQuery, state: FSMContext):
+async def _show_proposals(callback: CallbackQuery, state: FSMContext, offset: int = 0):
+    """Core display helper: show all proposals with pagination (pending first)."""
     if not is_admin(callback.from_user.username):
         await callback.answer("⛔ ليس لديك صلاحية.")
         return
     await state.clear()
-    proposals = await get_pending_proposals()
+    proposals = await get_all_proposals_admin()
     counts    = await get_proposals_count_by_status()
 
-    pending   = counts.get("pending", 0)
-    accepted  = counts.get("accepted", 0) + counts.get("accepted_modified", 0)
-    rejected  = counts.get("rejected", 0)
+    pending  = counts.get("pending", 0)
+    accepted = counts.get("accepted", 0) + counts.get("accepted_modified", 0)
+    rejected = counts.get("rejected", 0)
 
     if not proposals:
         await callback.message.edit_text(
             "📝 مراجعة الاقتراحات\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"✅ مقبولة: {accepted} | ❌ مرفوضة: {rejected}\n\n"
-            "لا توجد اقتراحات معلقة بانتظار المراجعة. 🎉",
+            "لم يصل أي اقتراح بعد.",
             reply_markup=back_main_kb()
         )
         return
 
-    p    = proposals[0]
-    text = _proposal_text(p, idx=1, total=len(proposals))
-    text += f"\n━━━━━━━━━━━━━━━━━━━━━━\n⏳ معلقة: {pending} | ✅ مقبولة: {accepted} | ❌ مرفوضة: {rejected}"
+    total  = len(proposals)
+    offset = max(0, min(offset, total - 1))
+    p      = proposals[offset]
+    status = p["status"]
 
-    await callback.message.edit_text(
-        text,
-        reply_markup=admin_proposal_action_kb(p["id"], bool(p["is_starred"]))
+    text  = _proposal_text(p, idx=offset, total=total)
+    text += (
+        f"\n━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"⏳ معلقة: {pending} | ✅ مقبولة: {accepted} | ❌ مرفوضة: {rejected}"
     )
+
+    if status == "pending":
+        kb = admin_proposal_action_kb(p["id"], bool(p["is_starred"]), idx=offset, total=total)
+    else:
+        kb = admin_proposal_view_kb(p["id"], idx=offset, total=total)
+
+    await callback.message.edit_text(text, reply_markup=kb)
+
+
+@router.callback_query(F.data == "admin_proposals")
+async def admin_proposals(callback: CallbackQuery, state: FSMContext):
+    await _show_proposals(callback, state, offset=0)
+
+
+@router.callback_query(F.data.startswith("admin_prop_nav_"))
+async def admin_proposals_nav(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user.username):
+        await callback.answer("⛔ ليس لديك صلاحية.")
+        return
+    try:
+        offset = int(callback.data.replace("admin_prop_nav_", ""))
+    except ValueError:
+        offset = 0
+    await _show_proposals(callback, state, offset=offset)
 
 
 # ── Accept ────────────────────────────────────────────────────────────────────
@@ -341,7 +388,7 @@ async def accept_proposal(callback: CallbackQuery, state: FSMContext):
         "شكراً على مساهمتك في إثراء بوت الأكاديمية! 🌟"
     )
     await callback.answer("✅ تم قبول الاقتراح وإخطار الطالب!")
-    await admin_proposals(callback, state)
+    await _show_proposals(callback, state, 0)
 
 
 # ── Reject with Reason (FSM) ──────────────────────────────────────────────────
@@ -431,7 +478,7 @@ async def star_proposal_start(callback: CallbackQuery, state: FSMContext):
     if p["is_starred"]:
         await update_proposal_full(prop_id, is_starred=0, admin_feedback="")
         await callback.answer("⭐ تم إلغاء التمييز.")
-        await admin_proposals(callback, state)
+        await _show_proposals(callback, state, 0)
         return
 
     await state.set_state(AdminProposalState.star_feedback)

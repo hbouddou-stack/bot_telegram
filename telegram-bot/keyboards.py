@@ -476,23 +476,43 @@ def broadcast_confirm_kb():
     ])
 
 
-def admin_proposal_action_kb(proposal_id: int, is_starred: bool = False):
-    """Enhanced admin action keyboard with all moderation options."""
+def admin_proposal_action_kb(proposal_id: int, is_starred: bool = False,
+                             idx: int = 0, total: int = 1):
+    """Admin action keyboard for pending proposals with navigation."""
     star_text = "⭐ إلغاء التمييز" if is_starred else "⭐ تمييز وقبول"
-    return InlineKeyboardMarkup(inline_keyboard=[
+    rows = [
         [
-            InlineKeyboardButton(text="✅ قبول",               callback_data=f"prop_accept_{proposal_id}"),
-            InlineKeyboardButton(text="❌ رفض مع سبب",         callback_data=f"prop_reject_{proposal_id}"),
+            InlineKeyboardButton(text="✅ قبول",          callback_data=f"prop_accept_{proposal_id}"),
+            InlineKeyboardButton(text="❌ رفض مع سبب",    callback_data=f"prop_reject_{proposal_id}"),
         ],
         [
-            InlineKeyboardButton(text=star_text,               callback_data=f"prop_star_{proposal_id}"),
-            InlineKeyboardButton(text="✏️ تعديل وقبول",        callback_data=f"prop_edit_{proposal_id}"),
+            InlineKeyboardButton(text=star_text,          callback_data=f"prop_star_{proposal_id}"),
+            InlineKeyboardButton(text="✏️ تعديل وقبول",   callback_data=f"prop_edit_{proposal_id}"),
         ],
-        [
-            InlineKeyboardButton(text="التالي ▶️",             callback_data="admin_proposals"),
-            InlineKeyboardButton(text="رجوع ▶️",               callback_data="admin_panel"),
-        ],
-    ])
+    ]
+    nav = []
+    if idx > 0:
+        nav.append(InlineKeyboardButton(text="◀️ السابق", callback_data=f"admin_prop_nav_{idx - 1}"))
+    if idx < total - 1:
+        nav.append(InlineKeyboardButton(text="التالي ▶️", callback_data=f"admin_prop_nav_{idx + 1}"))
+    if nav:
+        rows.append(nav)
+    rows.append([InlineKeyboardButton(text="رجوع ▶️", callback_data="admin_panel")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def admin_proposal_view_kb(proposal_id: int, idx: int = 0, total: int = 1):
+    """Read-only view keyboard for already-processed proposals."""
+    rows = []
+    nav = []
+    if idx > 0:
+        nav.append(InlineKeyboardButton(text="◀️ السابق", callback_data=f"admin_prop_nav_{idx - 1}"))
+    if idx < total - 1:
+        nav.append(InlineKeyboardButton(text="التالي ▶️", callback_data=f"admin_prop_nav_{idx + 1}"))
+    if nav:
+        rows.append(nav)
+    rows.append([InlineKeyboardButton(text="رجوع ▶️", callback_data="admin_panel")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def admin_reports_list_kb(reports: list):

@@ -475,6 +475,20 @@ async def get_pending_proposals():
             return await cursor.fetchall()
 
 
+async def get_all_proposals_admin(limit: int = 60) -> list:
+    """All proposals: pending first, then others sorted by date desc."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("""
+            SELECT * FROM questions_proposees
+            ORDER BY
+                CASE status WHEN 'pending' THEN 0 ELSE 1 END,
+                created_at DESC
+            LIMIT ?
+        """, (limit,)) as cursor:
+            return await cursor.fetchall()
+
+
 async def get_user_proposals(user_id: int) -> list:
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
