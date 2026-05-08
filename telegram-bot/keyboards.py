@@ -80,6 +80,26 @@ def subjects_kb(prefix: str = "exam_subj"):
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+# ── اختيار طريقة التنقل (رقم الدرس أو الموضوع) ──────────────────────────────
+
+def exam_nav_mode_kb(subject: str):
+    """Écran intermédiaire : naviguer par numéro de cours ou par thème."""
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔢 أختار حسب رقم الدرس",   callback_data=f"enav_number_{subject}")],
+        [InlineKeyboardButton(text="📌 أختار حسب الموضوع",     callback_data=f"enav_topic_{subject}")],
+        [InlineKeyboardButton(text="🔙 أعود للمواد",            callback_data="menu_exams")],
+    ])
+
+
+def course_number_grid_kb(subject: str):
+    """Grille compacte des numéros de cours (5 par ligne, max 15)."""
+    courses = COURSES_BY_SUBJECT.get(subject, [])
+    numbers = [c["course_number"] for c in courses][:15]
+    rows = _number_grid(numbers, f"egridcn", cols=5)
+    rows.append([InlineKeyboardButton(text="🔙 أعود للخلف", callback_data=f"exam_subj_{subject}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 # ── اختيار النطاق ────────────────────────────────────────────────────────────
 
 def exam_scope_kb(subject: str):

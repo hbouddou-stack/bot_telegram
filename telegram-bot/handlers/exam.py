@@ -4,7 +4,8 @@ from aiogram import Router, F
 from aiogram.types import CallbackQuery
 from database import get_user, save_exam_result, save_user_error, clear_user_error, get_user_errors
 from keyboards import (
-    subjects_kb, exam_scope_kb, courses_kb, courses_range_from_kb,
+    subjects_kb, exam_nav_mode_kb, exam_scope_kb, course_number_grid_kb,
+    courses_kb, courses_range_from_kb,
     courses_range_to_kb, question_count_kb, exam_type_kb,
     answer_kb, next_question_kb, end_exam_kb, main_menu_kb
 )
@@ -39,7 +40,46 @@ async def choose_subject(callback: CallbackQuery):
         await callback.answer("مادة غير صحيحة.")
         return
     await callback.message.edit_text(
-        f"📚 {subject_name(subject)}\n\nكيف تريد تحديد نطاق الاختبار؟",
+        f"📚 {subject_name(subject)}\n\nكيف تريد اختيار الدروس؟",
+        reply_markup=exam_nav_mode_kb(subject)
+    )
+
+
+# ── طريقة التنقل: رقم الدرس ──────────────────────────────────────────────────
+
+@router.callback_query(F.data.startswith("enav_number_"))
+async def nav_by_number(callback: CallbackQuery):
+    subject = callback.data.replace("enav_number_", "")
+    await callback.message.edit_text(
+        f"🔢 {subject_name(subject)} — اختر رقم الدرس:",
+        reply_markup=course_number_grid_kb(subject)
+    )
+
+
+@router.callback_query(F.data.startswith("egridcn_"))
+async def grid_course_selected(callback: CallbackQuery):
+    course_number = int(callback.data.replace("egridcn_", ""))
+    questions = get_questions_for_course(course_number)
+    if not questions:
+        await callback.answer("لا توجد أسئلة لهذا الدرس حالياً.")
+        return
+    c = get_course(course_number)
+    context = f"cn_{course_number}"
+    await callback.message.edit_text(
+        f"📖 {c['name']}\n"
+        f"❓ عدد الأسئلة المتاحة: {len(questions)}\n\n"
+        "اختر عدد الأسئلة:",
+        reply_markup=question_count_kb(context)
+    )
+
+
+# ── طريقة التنقل: حسب الموضوع ────────────────────────────────────────────────
+
+@router.callback_query(F.data.startswith("enav_topic_"))
+async def nav_by_topic(callback: CallbackQuery):
+    subject = callback.data.replace("enav_topic_", "")
+    await callback.message.edit_text(
+        f"📌 {subject_name(subject)} — اختر نطاق الدروس:",
         reply_markup=exam_scope_kb(subject)
     )
 
