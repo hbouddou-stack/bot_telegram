@@ -266,9 +266,9 @@ def _proposal_text(p, idx: int = 1, total: int = 1) -> str:
         f"D. {p['choice_d']}\n\n"
         f"✅ الإجابة الصحيحة: <b>{p['correct_answer']}</b>\n"
     )
-    if p.get("admin_feedback"):
+    if p["admin_feedback"]:
         text += f"\n💬 ملاحظة سابقة: {p['admin_feedback']}\n"
-    if p.get("rejection_reason"):
+    if p["rejection_reason"]:
         text += f"\n📝 سبب رفض سابق: {p['rejection_reason']}\n"
     return text
 
