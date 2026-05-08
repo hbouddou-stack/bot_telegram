@@ -1,5 +1,6 @@
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
-from data.mock_data import SUBJECTS, TOPICS, LESSONS
+from data.mock_data import SUBJECTS, COURSES, COURSES_BY_SUBJECT
+from utils import course_question_count
 
 
 def main_menu_kb():
@@ -30,30 +31,55 @@ def subjects_kb(prefix: str = "exam_subj"):
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
-def exam_mode_kb(subject: str):
+def exam_scope_kb(subject: str):
+    """After choosing a subject: single course / range / all subject."""
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📖 حسب الدروس", callback_data=f"emode_lessons_{subject}")],
-        [InlineKeyboardButton(text="🧩 حسب الموضوع", callback_data=f"emode_topic_{subject}")],
+        [InlineKeyboardButton(text="📖 درس واحد", callback_data=f"escope_single_{subject}")],
+        [InlineKeyboardButton(text="📚 نطاق دروس", callback_data=f"escope_range_{subject}")],
+        [InlineKeyboardButton(text="🎓 جميع دروس المادة", callback_data=f"escope_all_{subject}")],
         [InlineKeyboardButton(text="🔙 رجوع", callback_data="menu_exams")],
     ])
 
 
-def topics_kb(subject: str, prefix: str = "etopic"):
-    topics = TOPICS.get(subject, [])
+def courses_kb(subject: str, prefix: str = "ecourse"):
+    """List all courses of a subject with their question count."""
+    courses = COURSES_BY_SUBJECT.get(subject, [])
     buttons = []
-    for t in topics:
-        buttons.append([InlineKeyboardButton(text=t["name"], callback_data=f"{prefix}_{t['id']}")])
+    for c in courses:
+        count = course_question_count(c["course_number"])
+        label = f"📖 الدرس {c['course_number']} — {c['name']} ({count} س)"
+        buttons.append([InlineKeyboardButton(
+            text=label,
+            callback_data=f"{prefix}_{c['course_number']}"
+        )])
     buttons.append([InlineKeyboardButton(text="🔙 رجوع", callback_data=f"exam_subj_{subject}")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
-def lessons_kb(topic_id: str, subject: str, prefix: str = "elesson"):
-    lessons = LESSONS.get(topic_id, [])
+def courses_range_from_kb(subject: str):
+    """Choose starting course for range."""
+    courses = COURSES_BY_SUBJECT.get(subject, [])
     buttons = []
-    for l in lessons:
-        buttons.append([InlineKeyboardButton(text=l["name"], callback_data=f"{prefix}_{l['id']}")])
-    buttons.append([InlineKeyboardButton(text="📚 جميع الدروس", callback_data=f"elesson_all_{topic_id}")])
-    buttons.append([InlineKeyboardButton(text="🔙 رجوع", callback_data=f"emode_lessons_{subject}")])
+    for c in courses:
+        buttons.append([InlineKeyboardButton(
+            text=f"من الدرس {c['course_number']} — {c['name']}",
+            callback_data=f"erange_from_{subject}_{c['course_number']}"
+        )])
+    buttons.append([InlineKeyboardButton(text="🔙 رجوع", callback_data=f"exam_subj_{subject}")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def courses_range_to_kb(subject: str, from_cn: int):
+    """Choose ending course for range."""
+    courses = COURSES_BY_SUBJECT.get(subject, [])
+    buttons = []
+    for c in courses:
+        if c["course_number"] >= from_cn:
+            buttons.append([InlineKeyboardButton(
+                text=f"إلى الدرس {c['course_number']} — {c['name']}",
+                callback_data=f"erange_to_{subject}_{from_cn}_{c['course_number']}"
+            )])
+    buttons.append([InlineKeyboardButton(text="🔙 رجوع", callback_data=f"escope_range_{subject}")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
@@ -81,21 +107,20 @@ def exam_type_kb(context: str):
     ])
 
 
-def answer_kb(q_id: int, choices: dict, show_fav: bool = False):
+def answer_kb(q_id: int, choices: dict):
     rows = []
     for letter, text in choices.items():
         rows.append([InlineKeyboardButton(
             text=f"{letter}. {text}",
             callback_data=f"answer_{q_id}_{letter}"
         )])
-    bottom = [InlineKeyboardButton(text="⭐ إضافة للمفضلة", callback_data=f"fav_add_{q_id}")]
-    rows.append(bottom)
+    rows.append([InlineKeyboardButton(text="⭐ إضافة للمفضلة", callback_data=f"fav_add_{q_id}")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def next_question_kb(exam_session_key: str):
+def next_question_kb():
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="▶️ السؤال التالي", callback_data=f"next_q_{exam_session_key}")],
+        [InlineKeyboardButton(text="▶️ السؤال التالي", callback_data="next_q")],
         [InlineKeyboardButton(text="🚪 إنهاء الاختبار", callback_data="end_exam")],
     ])
 

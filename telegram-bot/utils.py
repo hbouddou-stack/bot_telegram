@@ -1,5 +1,8 @@
-from data.mock_data import SUBJECTS, TOPICS, LESSONS, QUESTIONS_OFFICIELLES
 import random
+from data.mock_data import (
+    SUBJECTS, COURSES, QUESTIONS_OFFICIELLES,
+    COURSE_BY_NUMBER, COURSES_BY_SUBJECT
+)
 
 
 def get_gender_greeting(gender: str, male_msg: str, female_msg: str, neutral_msg: str) -> str:
@@ -29,25 +32,25 @@ def wrong_message(gender: str, correct_letter: str, correct_text: str) -> str:
     return f"{base}\n✅ الإجابة الصحيحة: {correct_letter}. {correct_text}"
 
 
-def get_questions_for_lesson(lesson_id: str, count: int = None) -> list:
-    qs = [q for q in QUESTIONS_OFFICIELLES if q["lesson_id"] == lesson_id]
-    if count and count < len(qs):
-        qs = random.sample(qs, count)
-    return qs
+# ── Filtrage par course_number (règle critique) ──────────────────────────────
+
+def get_questions_for_course(course_number: int) -> list:
+    """Retourne UNIQUEMENT les questions du cours identifié par course_number."""
+    return [q for q in QUESTIONS_OFFICIELLES if q["course_number"] == course_number]
 
 
-def get_questions_for_topic(topic_id: str, count: int = None) -> list:
-    qs = [q for q in QUESTIONS_OFFICIELLES if q["topic_id"] == topic_id]
-    if count and count < len(qs):
-        qs = random.sample(qs, count)
-    return qs
+def get_questions_for_course_range(from_cn: int, to_cn: int) -> list:
+    """Retourne les questions d'une plage de cours (from_cn à to_cn inclus)."""
+    return [q for q in QUESTIONS_OFFICIELLES if from_cn <= q["course_number"] <= to_cn]
 
 
-def get_questions_for_subject(subject: str, count: int = None) -> list:
-    qs = [q for q in QUESTIONS_OFFICIELLES if q["subject"] == subject]
-    if count and count < len(qs):
-        qs = random.sample(qs, count)
-    return qs
+def get_questions_for_subject(subject: str) -> list:
+    """Retourne toutes les questions d'une matière (tous ses cours)."""
+    return [q for q in QUESTIONS_OFFICIELLES if q["subject"] == subject]
+
+
+def get_questions_by_ids(qids: list) -> list:
+    return [q for q in QUESTIONS_OFFICIELLES if q["id"] in qids]
 
 
 def get_question_by_id(qid: int):
@@ -56,6 +59,35 @@ def get_question_by_id(qid: int):
             return q
     return None
 
+
+# ── Helpers cours ─────────────────────────────────────────────────────────────
+
+def get_course(course_number: int) -> dict | None:
+    return COURSE_BY_NUMBER.get(course_number)
+
+
+def get_courses_for_subject(subject: str) -> list:
+    return COURSES_BY_SUBJECT.get(subject, [])
+
+
+def course_question_count(course_number: int) -> int:
+    return len(get_questions_for_course(course_number))
+
+
+# ── Noms ─────────────────────────────────────────────────────────────────────
+
+def subject_name(subject_key: str) -> str:
+    return SUBJECTS.get(subject_key, subject_key)
+
+
+def course_label(course_number: int) -> str:
+    c = get_course(course_number)
+    if not c:
+        return f"درس {course_number}"
+    return f"الدرس {course_number} — {c['name']}"
+
+
+# ── Calculs ──────────────────────────────────────────────────────────────────
 
 def score_percentage(correct: int, total: int) -> float:
     if total == 0:
@@ -73,26 +105,6 @@ def mastery_emoji(pct: float) -> str:
     elif pct > 0:
         return "⚠️"
     return "❓"
-
-
-def subject_name(subject_key: str) -> str:
-    return SUBJECTS.get(subject_key, subject_key)
-
-
-def topic_name(topic_id: str) -> str:
-    for topics in TOPICS.values():
-        for t in topics:
-            if t["id"] == topic_id:
-                return t["name"]
-    return topic_id
-
-
-def lesson_name(lesson_id: str) -> str:
-    for lessons in LESSONS.values():
-        for l in lessons:
-            if l["id"] == lesson_id:
-                return l["name"]
-    return lesson_id
 
 
 def parse_count(count_str: str, available: int) -> int:
@@ -114,7 +126,3 @@ def format_date(iso_str: str) -> str:
         return dt.strftime("%Y-%m-%d %H:%M")
     except Exception:
         return iso_str
-
-
-def get_questions_by_ids(qids: list) -> list:
-    return [q for q in QUESTIONS_OFFICIELLES if q["id"] in qids]
