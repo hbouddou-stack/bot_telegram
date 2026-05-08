@@ -441,30 +441,63 @@ def faq_back_kb():
 
 # ── لوحة الإدارة ─────────────────────────────────────────────────────────────
 
-def admin_menu_kb():
-    return InlineKeyboardMarkup(inline_keyboard=[
+def admin_menu_kb(role: str = "moderator"):
+    """Role-aware admin menu. Moderators see proposals+reports only."""
+    is_super = role in ("super_admin", "backup_admin")
+    rows = [
         [
-            InlineKeyboardButton(text="📈 إحصائيات عامة",           callback_data="admin_stats"),
-            InlineKeyboardButton(text="👥 حسب الجنس",               callback_data="admin_gender_stats"),
+            InlineKeyboardButton(text="📝 مراجعة الاقتراحات", callback_data="admin_proposals"),
+            InlineKeyboardButton(text="🚨 الإبلاغات",          callback_data="admin_reports"),
         ],
-        [
-            InlineKeyboardButton(text="📚 المواد الصعبة",           callback_data="admin_hard_subjects"),
-            InlineKeyboardButton(text="❌ أكثر الأخطاء",            callback_data="admin_top_errors"),
-        ],
-        [
-            InlineKeyboardButton(text="👤 متابعة الطلاب",           callback_data="admin_students"),
-            InlineKeyboardButton(text="🏆 الترتيب",                 callback_data="admin_leaderboard"),
-        ],
-        [
-            InlineKeyboardButton(text="📝 مراجعة الاقتراحات",       callback_data="admin_proposals"),
-            InlineKeyboardButton(text="🚨 الإبلاغات",               callback_data="admin_reports"),
-        ],
-        [
-            InlineKeyboardButton(text="📬 ملاحظات الطلاب",          callback_data="admin_feedback"),
-            InlineKeyboardButton(text="📢 بث رسالة",                callback_data="admin_broadcast"),
-        ],
-        [InlineKeyboardButton(text="رجوع ▶️",                       callback_data="back_main")],
-    ])
+    ]
+    if is_super:
+        rows += [
+            [
+                InlineKeyboardButton(text="📈 إحصائيات عامة",  callback_data="admin_stats"),
+                InlineKeyboardButton(text="👥 حسب الجنس",      callback_data="admin_gender_stats"),
+            ],
+            [
+                InlineKeyboardButton(text="📚 المواد الصعبة",  callback_data="admin_hard_subjects"),
+                InlineKeyboardButton(text="❌ أكثر الأخطاء",   callback_data="admin_top_errors"),
+            ],
+            [
+                InlineKeyboardButton(text="👤 متابعة الطلاب",  callback_data="admin_students"),
+                InlineKeyboardButton(text="🏆 الترتيب",        callback_data="admin_leaderboard"),
+            ],
+            [
+                InlineKeyboardButton(text="📬 ملاحظات الطلاب", callback_data="admin_feedback"),
+                InlineKeyboardButton(text="📢 بث رسالة",       callback_data="admin_broadcast"),
+            ],
+            [
+                InlineKeyboardButton(text="👑 إدارة المشرفين", callback_data="admin_manage"),
+            ],
+        ]
+    rows.append([InlineKeyboardButton(text="رجوع ▶️", callback_data="back_main")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def admin_manage_kb(admins: list, current_admin_id: int):
+    """Keyboard listing admins with change-role + remove buttons."""
+    rows = []
+    for a in admins:
+        if a["telegram_id"] == current_admin_id:
+            continue
+        if a["role"] == "super_admin":
+            continue
+        name = a["first_name"] or f"ID {a['telegram_id']}"
+        rows.append([
+            InlineKeyboardButton(
+                text=f"🔄 {name}",
+                callback_data=f"amgmt_changerole_{a['telegram_id']}"
+            ),
+            InlineKeyboardButton(
+                text="🗑️ حذف",
+                callback_data=f"amgmt_remove_{a['telegram_id']}"
+            ),
+        ])
+    rows.append([InlineKeyboardButton(text="➕ إضافة مشرف", callback_data="amgmt_add")])
+    rows.append([InlineKeyboardButton(text="رجوع ▶️", callback_data="admin_panel")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def broadcast_confirm_kb():

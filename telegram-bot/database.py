@@ -138,6 +138,17 @@ async def init_db():
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS admins (
+                telegram_id  INTEGER PRIMARY KEY,
+                role         TEXT NOT NULL
+                             CHECK(role IN ('super_admin','backup_admin','moderator')),
+                username     TEXT DEFAULT '',
+                first_name   TEXT DEFAULT '',
+                added_by     INTEGER,
+                added_at     TEXT DEFAULT (datetime('now'))
+            )
+        """)
         # Migration: add any missing columns to questions_proposees
         _new_columns = [
             ("username", "TEXT DEFAULT ''"),
@@ -629,4 +640,60 @@ async def log_moderation_action(admin_id: int, admin_username: str,
             (admin_id, admin_username, action, target_type, target_id, details)
             VALUES (?, ?, ?, ?, ?, ?)
         """, (admin_id, admin_username or "", action, target_type, target_id, details))
+        await db.commit()
+
+
+# ── ADMINS (role-based access) ─────────────────────────────────────────────────
+
+async def get_admin_role(telegram_id: int) -> "str | None":
+    """Return role string or None if the user is not an admin."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT role FROM admins WHERE telegram_id = ?", (telegram_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+            return row["role"] if row else None
+
+
+async def get_all_admins() -> list:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM admins ORDER BY added_at"
+        ) as cursor:
+            return await cursor.fetchall()
+
+
+async def get_admin_by_id(telegram_id: int):
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM admins WHERE telegram_id = ?", (telegram_id,)
+        ) as cursor:
+            return await cursor.fetchone()
+
+
+async def add_admin(telegram_id: int, role: str, added_by: "int | None",
+                    username: str = "", first_name: str = ""):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            INSERT OR REPLACE INTO admins
+            (telegram_id, role, added_by, username, first_name)
+            VALUES (?, ?, ?, ?, ?)
+        """, (telegram_id, role, added_by, username or "", first_name or ""))
+        await db.commit()
+
+
+async def remove_admin(telegram_id: int):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("DELETE FROM admins WHERE telegram_id = ?", (telegram_id,))
+        await db.commit()
+
+
+async def update_admin_role(telegram_id: int, new_role: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "UPDATE admins SET role = ? WHERE telegram_id = ?", (new_role, telegram_id)
+        )
         await db.commit()

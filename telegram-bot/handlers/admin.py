@@ -1,36 +1,34 @@
 import asyncio
-import os
 from aiogram import Router, F, Bot
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import Message, CallbackQuery
+from aiogram.types import (
+    Message, CallbackQuery,
+    InlineKeyboardMarkup, InlineKeyboardButton,
+)
+
+import auth
 from database import (
     get_global_admin_stats, get_stats_by_gender, get_top_error_questions,
-    get_all_users, get_pending_proposals, get_all_proposals_admin,
+    get_all_users, get_all_proposals_admin,
     update_proposal_full, get_proposal_by_id, get_proposals_count_by_status,
-    update_proposal_status, get_user_count,
+    get_user_count,
     get_all_feedback, get_feedback_count_by_type, get_all_user_ids,
     get_leaderboard, get_pending_reports, update_report_status,
     get_reports_count, log_moderation_action,
+    get_all_admins, get_admin_by_id, add_admin, remove_admin, update_admin_role,
 )
 from keyboards import (
-    admin_menu_kb, back_main_kb, admin_proposal_action_kb,
-    admin_proposal_view_kb, broadcast_confirm_kb, admin_reports_list_kb,
+    admin_menu_kb, admin_manage_kb, back_main_kb,
+    admin_proposal_action_kb, admin_proposal_view_kb,
+    broadcast_confirm_kb, admin_reports_list_kb,
 )
-from utils import subject_name, score_percentage, format_date
-from data.mock_data import QUESTIONS_OFFICIELLES, SUBJECTS
+from utils import subject_name, score_percentage
+from data.mock_data import QUESTIONS_OFFICIELLES
 
 TOTAL_QUESTIONS = len(QUESTIONS_OFFICIELLES)
 router = Router()
-
-ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "Janatlfirdaous").lstrip("@")
-
-
-def is_admin(username: str) -> bool:
-    if not username:
-        return False
-    return username.lstrip("@").lower() == ADMIN_USERNAME.lower()
 
 
 # ── FSM States ────────────────────────────────────────────────────────────────
@@ -41,53 +39,83 @@ class BroadcastState(StatesGroup):
 
 
 class AdminProposalState(StatesGroup):
-    reject_reason = State()    # Rejection flow: waiting for reason text
-    star_feedback = State()    # Star flow: waiting for feedback text
-    mod_question  = State()    # Edit flow: waiting for modified question text
-    mod_correct   = State()    # Edit flow: waiting for correct answer selection (callback)
-    mod_feedback  = State()    # Edit flow: waiting for admin feedback (optional)
+    reject_reason = State()
+    star_feedback = State()
+    mod_question  = State()
+    mod_correct   = State()
+    mod_feedback  = State()
+
+
+class AdminMgmtState(StatesGroup):
+    add_id      = State()
+    add_role    = State()
+    add_confirm = State()
+
+
+# ── Role-choice keyboard (reused in add + change-role flows) ──────────────────
+
+_ROLE_CHOICES_KB = InlineKeyboardMarkup(inline_keyboard=[
+    [
+        InlineKeyboardButton(text="🛡️ مدير احتياطي", callback_data="amgmt_role_backup_admin"),
+        InlineKeyboardButton(text="✍️ مشرف تربوي",   callback_data="amgmt_role_moderator"),
+    ],
+    [InlineKeyboardButton(text="إلغاء ▶️", callback_data="admin_panel")],
+])
 
 
 # ── Admin Panel Entry ─────────────────────────────────────────────────────────
 
 @router.message(Command("admin"))
-async def cmd_admin(message: Message):
-    if not is_admin(message.from_user.username):
+async def cmd_admin(message: Message, state: FSMContext):
+    bootstrapped = await auth.bootstrap_super_admin(
+        message.from_user.id,
+        message.from_user.username or "",
+        message.from_user.first_name or "",
+    )
+    role = await auth.get_role(message.from_user.id)
+    if not role:
         await message.answer("⛔ ليس لديك صلاحية الوصول لهذا الأمر.")
         return
+    await state.clear()
+    extra = "\n✅ تم تسجيلك تلقائياً كمدير عام!" if bootstrapped else ""
     await message.answer(
-        "🧑‍🏫 لوحة الإدارة — أكاديمية الإمام الباجي\n\nاختر ما تريد:",
-        reply_markup=admin_menu_kb()
+        f"🧑‍🏫 لوحة الإدارة — أكاديمية الإمام الباجي\n"
+        f"مرحباً {message.from_user.first_name} — {auth.ROLE_LABEL.get(role, role)}{extra}\n\n"
+        "اختر ما تريد:",
+        reply_markup=admin_menu_kb(role)
     )
 
 
 @router.callback_query(F.data == "admin_panel")
 async def admin_panel(callback: CallbackQuery, state: FSMContext):
-    if not is_admin(callback.from_user.username):
+    role = await auth.get_role(callback.from_user.id)
+    if not role:
         await callback.answer("⛔ ليس لديك صلاحية.")
         return
     await state.clear()
     await callback.message.edit_text(
-        "🧑‍🏫 لوحة الإدارة — أكاديمية الإمام الباجي\n\nاختر ما تريد:",
-        reply_markup=admin_menu_kb()
+        f"🧑‍🏫 لوحة الإدارة — أكاديمية الإمام الباجي\n"
+        f"{auth.ROLE_LABEL.get(role, role)}\n\n"
+        "اختر ما تريد:",
+        reply_markup=admin_menu_kb(role)
     )
 
 
-# ── Stats ─────────────────────────────────────────────────────────────────────
+# ── Stats (super/backup only) ─────────────────────────────────────────────────
 
 @router.callback_query(F.data == "admin_stats")
 async def admin_stats(callback: CallbackQuery):
-    if not is_admin(callback.from_user.username):
-        await callback.answer("⛔ ليس لديك صلاحية.")
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
         return
-    stats = await get_global_admin_stats()
+    stats         = await get_global_admin_stats()
     total_users   = stats["total_users"] or 0
     total_exams   = stats["total_exams"] or 0
     total_correct = stats["total_correct"] or 0
     total_wrong   = stats["total_wrong"] or 0
-    male   = stats["male_count"] or 0
-    female = stats["female_count"] or 0
-    success = score_percentage(total_correct, total_correct + total_wrong)
+    male          = stats["male_count"] or 0
+    female        = stats["female_count"] or 0
+    success       = score_percentage(total_correct, total_correct + total_wrong)
     text = (
         "📈 الإحصائيات العامة للأكاديمية\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -97,15 +125,15 @@ async def admin_stats(callback: CallbackQuery):
         f"✅ إجابات صحيحة: {total_correct}\n"
         f"❌ إجابات خاطئة: {total_wrong}\n"
         f"📊 نسبة النجاح العامة: {success}%\n"
-        f"📚 عدد الأسئلة في قاعدة البيانات: {len(QUESTIONS_OFFICIELLES)}\n"
+        f"📚 عدد الأسئلة: {len(QUESTIONS_OFFICIELLES)}\n"
     )
     await callback.message.edit_text(text, reply_markup=back_main_kb())
 
 
 @router.callback_query(F.data == "admin_gender_stats")
 async def admin_gender_stats(callback: CallbackQuery):
-    if not is_admin(callback.from_user.username):
-        await callback.answer("⛔ ليس لديك صلاحية.")
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
         return
     rows = await get_stats_by_gender()
     text = "👥 الإحصائيات حسب الجنس\n━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -113,10 +141,10 @@ async def admin_gender_stats(callback: CallbackQuery):
         text += "لا توجد بيانات كافية."
     else:
         for row in rows:
-            gender_label = "👦 ذكور" if row["gender"] == "male" else "👧 إناث"
-            avg = round(row["avg_success"] or 0, 1)
+            label = "👦 ذكور" if row["gender"] == "male" else "👧 إناث"
+            avg   = round(row["avg_success"] or 0, 1)
             text += (
-                f"\n{gender_label}\n"
+                f"\n{label}\n"
                 f"  👤 عدد: {row['count']}\n"
                 f"  ✅ إجابات صحيحة: {row['total_correct'] or 0}\n"
                 f"  📊 متوسط النجاح: {avg}%\n"
@@ -126,34 +154,34 @@ async def admin_gender_stats(callback: CallbackQuery):
 
 @router.callback_query(F.data == "admin_top_errors")
 async def admin_top_errors(callback: CallbackQuery):
-    if not is_admin(callback.from_user.username):
-        await callback.answer("⛔ ليس لديك صلاحية.")
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
         return
     rows  = await get_top_error_questions()
     if not rows:
-        await callback.message.edit_text("❌ لا توجد أخطاء مسجلة حتى الآن.", reply_markup=back_main_kb())
+        await callback.message.edit_text("❌ لا توجد أخطاء مسجلة.", reply_markup=back_main_kb())
         return
-    text  = "❌ أكثر الأسئلة خطأً عند الطلاب\n━━━━━━━━━━━━━━━━━━━━━━\n"
+    text  = "❌ أكثر الأسئلة خطأً\n━━━━━━━━━━━━━━━━━━━━━━\n"
     q_map = {q["id"]: q for q in QUESTIONS_OFFICIELLES}
     for i, row in enumerate(rows, 1):
-        qid  = row["question_id"]
-        q    = q_map.get(qid)
+        qid    = row["question_id"]
+        q      = q_map.get(qid)
         q_text = q["question"] if q else f"سؤال #{qid}"
-        text += f"\n{i}. {q_text}\n   ❌ عدد الأخطاء: {row['error_count']} | 📚 {subject_name(row['subject'])}\n"
+        text  += f"\n{i}. {q_text}\n   ❌ {row['error_count']} خطأ | 📚 {subject_name(row['subject'])}\n"
     await callback.message.edit_text(text, reply_markup=back_main_kb())
 
 
 @router.callback_query(F.data == "admin_hard_subjects")
 async def admin_hard_subjects(callback: CallbackQuery):
-    if not is_admin(callback.from_user.username):
-        await callback.answer("⛔ ليس لديك صلاحية.")
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
         return
-    rows = await get_top_error_questions()
+    rows           = await get_top_error_questions()
     subject_errors: dict = {}
     for row in rows:
         s = row["subject"]
         subject_errors[s] = subject_errors.get(s, 0) + row["error_count"]
-    text = "📚 المواد الأصعب (حسب الأخطاء)\n━━━━━━━━━━━━━━━━━━━━━━\n"
+    text = "📚 المواد الأصعب\n━━━━━━━━━━━━━━━━━━━━━━\n"
     if not subject_errors:
         text += "لا توجد بيانات بعد."
     else:
@@ -166,8 +194,8 @@ async def admin_hard_subjects(callback: CallbackQuery):
 
 @router.callback_query(F.data == "admin_students")
 async def admin_students(callback: CallbackQuery):
-    if not is_admin(callback.from_user.username):
-        await callback.answer("⛔ ليس لديك صلاحية.")
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
         return
     users = await get_all_users()
     if not users:
@@ -189,8 +217,8 @@ async def admin_students(callback: CallbackQuery):
 
 @router.callback_query(F.data == "admin_leaderboard")
 async def admin_leaderboard(callback: CallbackQuery):
-    if not is_admin(callback.from_user.username):
-        await callback.answer("⛔ ليس لديك صلاحية.")
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
         return
     rows   = await get_leaderboard(limit=15)
     medals = {1: "🥇", 2: "🥈", 3: "🥉"}
@@ -210,8 +238,8 @@ async def admin_leaderboard(callback: CallbackQuery):
 
 @router.callback_query(F.data == "admin_feedback")
 async def admin_feedback(callback: CallbackQuery):
-    if not is_admin(callback.from_user.username):
-        await callback.answer("⛔ ليس لديك صلاحية.")
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
         return
     counts = await get_feedback_count_by_type()
     rows   = await get_all_feedback(limit=15)
@@ -241,7 +269,7 @@ async def admin_feedback(callback: CallbackQuery):
     await callback.message.edit_text(text, reply_markup=back_main_kb())
 
 
-# ── Proposals Management ───────────────────────────────────────────────────────
+# ── Proposals Management (moderator+) ─────────────────────────────────────────
 
 _STATUS_ICONS = {
     "pending":           "⏳",
@@ -258,7 +286,6 @@ _STATUS_LABELS = {
 
 
 def _proposal_text(p, idx: int = 0, total: int = 1) -> str:
-    """Format a proposal for admin review (0-indexed idx)."""
     status    = p["status"]
     icon      = _STATUS_ICONS.get(status, "❓")
     label     = _STATUS_LABELS.get(status, status)
@@ -296,7 +323,6 @@ def _proposal_text(p, idx: int = 0, total: int = 1) -> str:
 
 
 async def _notify_student(bot: Bot, user_id: int, text: str):
-    """Silently notify student — ignore if they blocked the bot."""
     try:
         await bot.send_message(user_id, text)
     except Exception:
@@ -304,17 +330,15 @@ async def _notify_student(bot: Bot, user_id: int, text: str):
 
 
 async def _show_proposals(callback: CallbackQuery, state: FSMContext, offset: int = 0):
-    """Core display helper: show all proposals with pagination (pending first)."""
-    if not is_admin(callback.from_user.username):
+    if not await auth.is_any_admin(callback.from_user.id):
         await callback.answer("⛔ ليس لديك صلاحية.")
         return
     await state.clear()
     proposals = await get_all_proposals_admin()
     counts    = await get_proposals_count_by_status()
-
-    pending  = counts.get("pending", 0)
-    accepted = counts.get("accepted", 0) + counts.get("accepted_modified", 0)
-    rejected = counts.get("rejected", 0)
+    pending   = counts.get("pending", 0)
+    accepted  = counts.get("accepted", 0) + counts.get("accepted_modified", 0)
+    rejected  = counts.get("rejected", 0)
 
     if not proposals:
         await callback.message.edit_text(
@@ -351,7 +375,7 @@ async def admin_proposals(callback: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data.startswith("admin_prop_nav_"))
 async def admin_proposals_nav(callback: CallbackQuery, state: FSMContext):
-    if not is_admin(callback.from_user.username):
+    if not await auth.is_any_admin(callback.from_user.id):
         await callback.answer("⛔ ليس لديك صلاحية.")
         return
     try:
@@ -365,7 +389,7 @@ async def admin_proposals_nav(callback: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data.startswith("prop_accept_"))
 async def accept_proposal(callback: CallbackQuery, state: FSMContext):
-    if not is_admin(callback.from_user.username):
+    if not await auth.is_any_admin(callback.from_user.id):
         await callback.answer("⛔ ليس لديك صلاحية.")
         return
     prop_id = int(callback.data.replace("prop_accept_", ""))
@@ -373,7 +397,6 @@ async def accept_proposal(callback: CallbackQuery, state: FSMContext):
     if not p:
         await callback.answer("لم يعد هذا الاقتراح موجوداً.")
         return
-
     await update_proposal_full(prop_id, status="accepted")
     await log_moderation_action(
         callback.from_user.id, callback.from_user.username or "",
@@ -395,7 +418,7 @@ async def accept_proposal(callback: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data.startswith("prop_reject_"))
 async def reject_proposal_start(callback: CallbackQuery, state: FSMContext):
-    if not is_admin(callback.from_user.username):
+    if not await auth.is_any_admin(callback.from_user.id):
         await callback.answer("⛔ ليس لديك صلاحية.")
         return
     prop_id = int(callback.data.replace("prop_reject_", ""))
@@ -406,7 +429,6 @@ async def reject_proposal_start(callback: CallbackQuery, state: FSMContext):
     await state.set_state(AdminProposalState.reject_reason)
     await state.update_data(proposal_id=prop_id, user_id=p["user_id"],
                             question=p["question"], subject=p["subject"])
-
     HINT = (
         "أمثلة على أسباب الرفض:\n"
         "• خطأ في الإجابة الصحيحة\n"
@@ -426,18 +448,16 @@ async def reject_proposal_start(callback: CallbackQuery, state: FSMContext):
 
 @router.message(AdminProposalState.reject_reason)
 async def reject_proposal_reason(message: Message, state: FSMContext):
-    if not is_admin(message.from_user.username):
+    if not await auth.is_any_admin(message.from_user.id):
         return
     data    = await state.get_data()
     prop_id = data["proposal_id"]
     reason  = "" if message.text.strip() == "/skip" else message.text.strip()
-
     await update_proposal_full(prop_id, status="rejected", rejection_reason=reason)
     await log_moderation_action(
         message.from_user.id, message.from_user.username or "",
         "reject", "proposal", prop_id, reason
     )
-
     notify_text = (
         "😔 نأسف لإخبارك أنه تم رفض سؤالك المقترح:\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -446,18 +466,18 @@ async def reject_proposal_reason(message: Message, state: FSMContext):
     if reason:
         notify_text += (
             f"📝 <b>سبب الرفض:</b>\n{reason}\n\n"
-            "هذا الملاحظة لمساعدتك على تحسين اقتراحاتك القادمة. "
+            "هذه الملاحظة لمساعدتك على تحسين اقتراحاتك القادمة. "
             "نشجعك على الاستمرار في المساهمة! 💪"
         )
     else:
         notify_text += "نشجعك على مواصلة الاقتراحات — كل محاولة تُحسّن الأخرى! 💪"
-
     await _notify_student(message.bot, data["user_id"], notify_text)
     await state.clear()
+    role = await auth.get_role(message.from_user.id)
     await message.answer(
         f"✅ تم رفض الاقتراح #{prop_id}"
-        + (f" مع إرسال السبب للطالب." if reason else "."),
-        reply_markup=admin_menu_kb()
+        + (" مع إرسال السبب للطالب." if reason else "."),
+        reply_markup=admin_menu_kb(role)
     )
 
 
@@ -465,7 +485,7 @@ async def reject_proposal_reason(message: Message, state: FSMContext):
 
 @router.callback_query(F.data.startswith("prop_star_"))
 async def star_proposal_start(callback: CallbackQuery, state: FSMContext):
-    if not is_admin(callback.from_user.username):
+    if not await auth.is_any_admin(callback.from_user.id):
         await callback.answer("⛔ ليس لديك صلاحية.")
         return
     prop_id = int(callback.data.replace("prop_star_", ""))
@@ -473,14 +493,11 @@ async def star_proposal_start(callback: CallbackQuery, state: FSMContext):
     if not p:
         await callback.answer("الاقتراح غير موجود.")
         return
-
-    # Toggle: if already starred → remove star
     if p["is_starred"]:
         await update_proposal_full(prop_id, is_starred=0, admin_feedback="")
         await callback.answer("⭐ تم إلغاء التمييز.")
         await _show_proposals(callback, state, 0)
         return
-
     await state.set_state(AdminProposalState.star_feedback)
     await state.update_data(proposal_id=prop_id, user_id=p["user_id"],
                             question=p["question"], subject=p["subject"])
@@ -495,20 +512,16 @@ async def star_proposal_start(callback: CallbackQuery, state: FSMContext):
 
 @router.message(AdminProposalState.star_feedback)
 async def star_proposal_feedback(message: Message, state: FSMContext):
-    if not is_admin(message.from_user.username):
+    if not await auth.is_any_admin(message.from_user.id):
         return
     data     = await state.get_data()
     prop_id  = data["proposal_id"]
     feedback = "" if message.text.strip() == "/skip" else message.text.strip()
-
-    await update_proposal_full(
-        prop_id, status="accepted", is_starred=1, admin_feedback=feedback
-    )
+    await update_proposal_full(prop_id, status="accepted", is_starred=1, admin_feedback=feedback)
     await log_moderation_action(
         message.from_user.id, message.from_user.username or "",
         "star_accept", "proposal", prop_id, feedback
     )
-
     notify_text = (
         "⭐ تهانينا! سؤالك المقبول نال تمييزاً خاصاً!\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -517,20 +530,20 @@ async def star_proposal_feedback(message: Message, state: FSMContext):
     if feedback:
         notify_text += f"💬 <b>ملاحظة الإدارة:</b>\n{feedback}\n\n"
     notify_text += "أنت نموذج يُحتذى به في المساهمة التعليمية! 🌟🌟"
-
     await _notify_student(message.bot, data["user_id"], notify_text)
     await state.clear()
+    role = await auth.get_role(message.from_user.id)
     await message.answer(
         f"⭐ تم تمييز وقبول الاقتراح #{prop_id} وإخطار الطالب.",
-        reply_markup=admin_menu_kb()
+        reply_markup=admin_menu_kb(role)
     )
 
 
-# ── Edit & Accept (FSM: modify question text then correct answer) ─────────────
+# ── Edit & Accept (FSM) ───────────────────────────────────────────────────────
 
 @router.callback_query(F.data.startswith("prop_edit_"))
 async def edit_proposal_start(callback: CallbackQuery, state: FSMContext):
-    if not is_admin(callback.from_user.username):
+    if not await auth.is_any_admin(callback.from_user.id):
         await callback.answer("⛔ ليس لديك صلاحية.")
         return
     prop_id = int(callback.data.replace("prop_edit_", ""))
@@ -540,10 +553,8 @@ async def edit_proposal_start(callback: CallbackQuery, state: FSMContext):
         return
     await state.set_state(AdminProposalState.mod_question)
     await state.update_data(
-        proposal_id=prop_id,
-        user_id=p["user_id"],
-        orig_question=p["question"],
-        subject=p["subject"],
+        proposal_id=prop_id, user_id=p["user_id"],
+        orig_question=p["question"], subject=p["subject"],
         choice_a=p["choice_a"], choice_b=p["choice_b"],
         choice_c=p["choice_c"], choice_d=p["choice_d"],
         correct_answer=p["correct_answer"],
@@ -559,27 +570,19 @@ async def edit_proposal_start(callback: CallbackQuery, state: FSMContext):
 
 @router.message(AdminProposalState.mod_question)
 async def edit_proposal_question(message: Message, state: FSMContext):
-    if not is_admin(message.from_user.username):
+    if not await auth.is_any_admin(message.from_user.id):
         return
-    data = await state.get_data()
-    text = message.text.strip()
-
-    if text == "/keep":
-        mod_q = data["orig_question"]
-    else:
-        mod_q = text
-
+    data  = await state.get_data()
+    text  = message.text.strip()
+    mod_q = data["orig_question"] if text == "/keep" else text
     await state.update_data(mod_question=mod_q)
     await state.set_state(AdminProposalState.mod_correct)
-
-    from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
     kb = InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="A", callback_data="prop_mod_c_A"),
         InlineKeyboardButton(text="B", callback_data="prop_mod_c_B"),
         InlineKeyboardButton(text="C", callback_data="prop_mod_c_C"),
         InlineKeyboardButton(text="D", callback_data="prop_mod_c_D"),
     ]])
-
     choices_text = (
         f"A. {data['choice_a']}\n"
         f"B. {data['choice_b']}\n"
@@ -587,8 +590,7 @@ async def edit_proposal_question(message: Message, state: FSMContext):
         f"D. {data['choice_d']}\n"
     )
     await message.answer(
-        f"<b>السؤال المعدّل:</b>\n{mod_q}\n\n"
-        f"{choices_text}\n"
+        f"<b>السؤال المعدّل:</b>\n{mod_q}\n\n{choices_text}\n"
         "اختر الإجابة الصحيحة:",
         reply_markup=kb
     )
@@ -596,7 +598,7 @@ async def edit_proposal_question(message: Message, state: FSMContext):
 
 @router.callback_query(F.data.startswith("prop_mod_c_"), AdminProposalState.mod_correct)
 async def edit_proposal_correct(callback: CallbackQuery, state: FSMContext):
-    if not is_admin(callback.from_user.username):
+    if not await auth.is_any_admin(callback.from_user.id):
         await callback.answer("⛔ ليس لديك صلاحية.")
         return
     letter = callback.data.replace("prop_mod_c_", "")
@@ -611,14 +613,13 @@ async def edit_proposal_correct(callback: CallbackQuery, state: FSMContext):
 
 @router.message(AdminProposalState.mod_feedback)
 async def edit_proposal_feedback(message: Message, state: FSMContext):
-    if not is_admin(message.from_user.username):
+    if not await auth.is_any_admin(message.from_user.id):
         return
     data     = await state.get_data()
     prop_id  = data["proposal_id"]
     feedback = "" if message.text.strip() == "/skip" else message.text.strip()
     mod_q    = data["mod_question"]
     mod_c    = data["mod_correct"]
-
     await update_proposal_full(
         prop_id,
         status="accepted_modified",
@@ -631,7 +632,6 @@ async def edit_proposal_feedback(message: Message, state: FSMContext):
         "accept_modified", "proposal", prop_id,
         f"Q: {mod_q[:80]} | Correct: {mod_c}"
     )
-
     notify_text = (
         "🎉 تهانينا! تم قبول سؤالك المقترح مع بعض التعديلات:\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -641,28 +641,27 @@ async def edit_proposal_feedback(message: Message, state: FSMContext):
     if feedback:
         notify_text += f"\n💬 <b>ملاحظة الإدارة:</b>\n{feedback}\n"
     notify_text += "\nشكراً على مساهمتك القيّمة! 🌟"
-
     await _notify_student(message.bot, data["user_id"], notify_text)
     await state.clear()
+    role = await auth.get_role(message.from_user.id)
     await message.answer(
         f"✅ تم قبول الاقتراح #{prop_id} بتعديل وإخطار الطالب.",
-        reply_markup=admin_menu_kb()
+        reply_markup=admin_menu_kb(role)
     )
 
 
-# ── Reports (Moderation) ──────────────────────────────────────────────────────
+# ── Reports (moderator+) ──────────────────────────────────────────────────────
 
 @router.callback_query(F.data == "admin_reports")
 async def admin_reports(callback: CallbackQuery):
-    if not is_admin(callback.from_user.username):
+    if not await auth.is_any_admin(callback.from_user.id):
         await callback.answer("⛔ ليس لديك صلاحية.")
         return
     reports = await get_pending_reports(limit=20)
     counts  = await get_reports_count()
     pending = counts.get("pending", 0)
     done    = counts.get("reviewed", 0)
-
-    REPORT_TYPES = {
+    REPORT_TYPES  = {
         "err":     "خطأ في المحتوى",
         "wrong":   "إجابة خاطئة",
         "dup":     "سؤال مكرر",
@@ -670,7 +669,6 @@ async def admin_reports(callback: CallbackQuery):
         "other":   "أخرى",
     }
     TARGET_LABELS = {"official": "سؤال رسمي", "proposal": "مساهمة طالب"}
-
     text = (
         "🚨 مركز الإبلاغات\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -686,20 +684,16 @@ async def admin_reports(callback: CallbackQuery):
             name   = r["first_name"] or "مجهول"
             uname  = f"@{r['username']}" if r["username"] else ""
             date   = (r["created_at"] or "")[:10]
-            qid    = r["question_id"]
             text  += (
                 f"\n🔴 #{r['id']} — {rtype}\n"
-                f"   {target} #{qid} | {name} {uname} [{date}]\n"
+                f"   {target} #{r['question_id']} | {name} {uname} [{date}]\n"
             )
-
-    await callback.message.edit_text(
-        text, reply_markup=admin_reports_list_kb(reports)
-    )
+    await callback.message.edit_text(text, reply_markup=admin_reports_list_kb(reports))
 
 
 @router.callback_query(F.data.startswith("admin_rpt_done_"))
 async def admin_report_done(callback: CallbackQuery):
-    if not is_admin(callback.from_user.username):
+    if not await auth.is_any_admin(callback.from_user.id):
         await callback.answer("⛔ ليس لديك صلاحية.")
         return
     report_id = int(callback.data.replace("admin_rpt_done_", ""))
@@ -712,12 +706,12 @@ async def admin_report_done(callback: CallbackQuery):
     await admin_reports(callback)
 
 
-# ── Broadcast ─────────────────────────────────────────────────────────────────
+# ── Broadcast (super/backup only) ─────────────────────────────────────────────
 
 @router.callback_query(F.data == "admin_broadcast")
 async def admin_broadcast_start(callback: CallbackQuery, state: FSMContext):
-    if not is_admin(callback.from_user.username):
-        await callback.answer("⛔ ليس لديك صلاحية.")
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
         return
     await state.set_state(BroadcastState.typing)
     user_count = await get_user_count()
@@ -732,7 +726,7 @@ async def admin_broadcast_start(callback: CallbackQuery, state: FSMContext):
 
 @router.message(BroadcastState.typing)
 async def admin_broadcast_preview(message: Message, state: FSMContext):
-    if not is_admin(message.from_user.username):
+    if not await auth.is_super(message.from_user.id):
         return
     text = message.text.strip() if message.text else ""
     if not text:
@@ -753,8 +747,8 @@ async def admin_broadcast_preview(message: Message, state: FSMContext):
 
 @router.callback_query(F.data == "broadcast_confirm")
 async def admin_broadcast_send(callback: CallbackQuery, state: FSMContext):
-    if not is_admin(callback.from_user.username):
-        await callback.answer("⛔ ليس لديك صلاحية.")
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
         return
     data = await state.get_data()
     text = data.get("broadcast_text", "")
@@ -777,8 +771,212 @@ async def admin_broadcast_send(callback: CallbackQuery, state: FSMContext):
         except Exception:
             failed += 1
         await asyncio.sleep(0.05)
+    role = await auth.get_role(callback.from_user.id)
     await callback.message.edit_text(
         f"✅ اكتمل البث\n━━━━━━━━━━━━━━━━━━━━━━\n"
         f"📨 تم الإرسال: {sent}\n❌ فشل الإرسال: {failed}",
-        reply_markup=admin_menu_kb()
+        reply_markup=admin_menu_kb(role)
+    )
+
+
+# ── Admin Management (super/backup only) ─────────────────────────────────────
+
+@router.callback_query(F.data == "admin_manage")
+async def admin_manage(callback: CallbackQuery, state: FSMContext):
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
+        return
+    await state.clear()
+    admins = await get_all_admins()
+    lines  = []
+    for a in admins:
+        icon  = {"super_admin": "👑", "backup_admin": "🛡️", "moderator": "✍️"}.get(a["role"], "👤")
+        label = auth.ROLE_LABEL.get(a["role"], a["role"])
+        name  = a["first_name"] or "—"
+        uname = f" (@{a['username']})" if a["username"] else ""
+        date  = (a["added_at"] or "")[:10]
+        lines.append(f"{icon} {name}{uname}\n   {label} | منذ {date}\n   🆔 <code>{a['telegram_id']}</code>")
+    text = (
+        "👑 إدارة المشرفين\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        + ("\n\n".join(lines) if lines else "لا يوجد مشرفون مسجلون.")
+        + "\n━━━━━━━━━━━━━━━━━━━━━━"
+    )
+    await callback.message.edit_text(text, reply_markup=admin_manage_kb(admins, callback.from_user.id))
+
+
+@router.callback_query(F.data == "amgmt_add")
+async def amgmt_add_start(callback: CallbackQuery, state: FSMContext):
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ ليس لديك صلاحية.")
+        return
+    await state.set_state(AdminMgmtState.add_id)
+    await callback.message.edit_text(
+        "➕ إضافة مشرف جديد\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "أرسل <b>Telegram ID</b> الخاص بالمشرف الجديد:\n\n"
+        "💡 يمكن الحصول على الـ ID عبر بوت @userinfobot\n\n"
+        "أو أرسل /cancel للإلغاء."
+    )
+
+
+@router.message(AdminMgmtState.add_id)
+async def amgmt_add_id(message: Message, state: FSMContext):
+    if not await auth.is_super(message.from_user.id):
+        await state.clear()
+        return
+    if message.text and message.text.strip() == "/cancel":
+        await state.clear()
+        await message.answer("❌ تم الإلغاء.", reply_markup=back_main_kb())
+        return
+    try:
+        new_id = int(message.text.strip())
+    except (ValueError, AttributeError):
+        await message.answer("⚠️ الـ ID يجب أن يكون رقماً صحيحاً. أعد المحاولة:")
+        return
+    existing = await get_admin_by_id(new_id)
+    if existing:
+        role_label = auth.ROLE_LABEL.get(existing["role"], existing["role"])
+        await message.answer(
+            f"⚠️ هذا المستخدم مسجل بالفعل كـ {role_label}.\n"
+            "يمكنك تغيير دوره من قائمة إدارة المشرفين.",
+            reply_markup=back_main_kb()
+        )
+        await state.clear()
+        return
+    await state.update_data(new_admin_id=new_id)
+    await state.set_state(AdminMgmtState.add_role)
+    await message.answer(
+        f"✅ ID: <code>{new_id}</code>\n\n"
+        "اختر الدور المناسب:",
+        reply_markup=_ROLE_CHOICES_KB
+    )
+
+
+@router.callback_query(F.data.startswith("amgmt_role_"), AdminMgmtState.add_role)
+async def amgmt_add_role(callback: CallbackQuery, state: FSMContext):
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ ليس لديك صلاحية.")
+        return
+    role = callback.data.replace("amgmt_role_", "")
+    if role not in ("super_admin", "backup_admin", "moderator"):
+        await callback.answer("دور غير صحيح.")
+        return
+    data   = await state.get_data()
+    new_id = data["new_admin_id"]
+    await state.update_data(new_role=role)
+    await state.set_state(AdminMgmtState.add_confirm)
+    role_label = auth.ROLE_LABEL.get(role, role)
+    await callback.message.edit_text(
+        f"⚠️ تأكيد إضافة مشرف جديد\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"🆔 ID: <code>{new_id}</code>\n"
+        f"🎭 الدور: {role_label}\n\n"
+        "هل أنت متأكد؟",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="✅ تأكيد", callback_data="amgmt_confirm_add"),
+            InlineKeyboardButton(text="❌ إلغاء", callback_data="admin_manage"),
+        ]])
+    )
+
+
+@router.callback_query(F.data == "amgmt_confirm_add", AdminMgmtState.add_confirm)
+async def amgmt_confirm_add(callback: CallbackQuery, state: FSMContext):
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ ليس لديك صلاحية.")
+        return
+    data   = await state.get_data()
+    new_id = data["new_admin_id"]
+    role   = data["new_role"]
+    await add_admin(new_id, role, callback.from_user.id)
+    await log_moderation_action(
+        callback.from_user.id, callback.from_user.username or "",
+        "add_admin", "admin", new_id, f"role={role}"
+    )
+    await state.clear()
+    role_label = auth.ROLE_LABEL.get(role, role)
+    await callback.message.edit_text(
+        f"✅ تمت إضافة المشرف بنجاح!\n"
+        f"🆔 <code>{new_id}</code> — {role_label}\n\n"
+        "سيتمكن من الوصول للوحة الإدارة عند إرساله /admin",
+        reply_markup=back_main_kb()
+    )
+
+
+@router.callback_query(F.data.startswith("amgmt_remove_"))
+async def amgmt_remove(callback: CallbackQuery, state: FSMContext):
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ ليس لديك صلاحية.")
+        return
+    target_id = int(callback.data.replace("amgmt_remove_", ""))
+    if target_id == callback.from_user.id:
+        await callback.answer("⛔ لا يمكنك حذف نفسك.")
+        return
+    target = await get_admin_by_id(target_id)
+    if not target:
+        await callback.answer("المشرف غير موجود.")
+        return
+    if target["role"] == "super_admin":
+        await callback.answer("⛔ لا يمكن حذف مدير عام آخر.")
+        return
+    role_label = auth.ROLE_LABEL.get(target["role"], target["role"])
+    name       = target["first_name"] or f"ID {target_id}"
+    await callback.message.edit_text(
+        f"⚠️ تأكيد حذف المشرف\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"👤 {name} — {role_label}\n"
+        f"🆔 <code>{target_id}</code>\n\n"
+        "هذا الإجراء لا يمكن التراجع عنه. هل أنت متأكد؟",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="✅ نعم، احذف", callback_data=f"amgmt_confirm_remove_{target_id}"),
+            InlineKeyboardButton(text="❌ لا، ألغِ",  callback_data="admin_manage"),
+        ]])
+    )
+
+
+@router.callback_query(F.data.startswith("amgmt_confirm_remove_"))
+async def amgmt_confirm_remove(callback: CallbackQuery, state: FSMContext):
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ ليس لديك صلاحية.")
+        return
+    target_id = int(callback.data.replace("amgmt_confirm_remove_", ""))
+    target    = await get_admin_by_id(target_id)
+    if not target:
+        await callback.answer("المشرف لم يعد موجوداً.")
+        return
+    await remove_admin(target_id)
+    await log_moderation_action(
+        callback.from_user.id, callback.from_user.username or "",
+        "remove_admin", "admin", target_id, f"role={target['role']}"
+    )
+    name = target["first_name"] or f"ID {target_id}"
+    await callback.message.edit_text(
+        f"✅ تم حذف المشرف {name} ({target_id}) بنجاح.",
+        reply_markup=back_main_kb()
+    )
+
+
+@router.callback_query(F.data.startswith("amgmt_changerole_"))
+async def amgmt_change_role_start(callback: CallbackQuery, state: FSMContext):
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ ليس لديك صلاحية.")
+        return
+    target_id = int(callback.data.replace("amgmt_changerole_", ""))
+    if target_id == callback.from_user.id:
+        await callback.answer("⛔ لا يمكنك تغيير دورك بنفسك.")
+        return
+    target = await get_admin_by_id(target_id)
+    if not target:
+        await callback.answer("المشرف غير موجود.")
+        return
+    if target["role"] == "super_admin":
+        await callback.answer("⛔ لا يمكن تغيير دور المدير العام.")
+        return
+    await state.set_state(AdminMgmtState.add_role)
+    await state.update_data(new_admin_id=target_id)
+    name = target["first_name"] or f"ID {target_id}"
+    await callback.message.edit_text(
+        f"🔄 تغيير دور: {name} (<code>{target_id}</code>)\n\n"
+        "اختر الدور الجديد:",
+        reply_markup=_ROLE_CHOICES_KB
     )
