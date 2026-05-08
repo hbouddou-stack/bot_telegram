@@ -4,19 +4,21 @@ from aiogram import Router, F
 from aiogram.types import CallbackQuery
 from database import get_user, save_exam_result, save_user_error, clear_user_error, get_user_errors
 from keyboards import (
-    subjects_kb, exam_nav_mode_kb, exam_scope_kb, course_number_grid_kb,
-    courses_kb, courses_range_from_kb,
-    courses_range_to_kb, question_count_kb, exam_type_kb,
+    subjects_kb, exam_nav_mode_kb, exam_number_mode_kb, exam_topic_mode_kb,
+    topic_multi_select_kb, exam_scope_kb, course_number_grid_kb,
+    courses_kb, courses_range_from_kb, courses_range_to_kb,
+    question_count_kb, quick_exam_count_kb, exam_type_kb,
     answer_kb, next_question_kb, end_exam_kb, end_exam_with_review_kb,
     exam_review_nav_kb, main_menu_kb
 )
 from utils import (
     get_questions_for_course, get_questions_for_course_range,
-    get_questions_for_subject, get_questions_by_ids,
+    get_questions_for_subject, get_questions_by_ids, get_questions_for_courses,
     score_percentage, subject_name, course_label,
-    parse_count, praise_message, wrong_message, get_course
+    parse_count, praise_message, wrong_message, get_course,
+    get_courses_for_subject,
 )
-from data.mock_data import SUBJECTS
+from data.mock_data import SUBJECTS, COURSES_BY_SUBJECT
 
 router = Router()
 
@@ -25,6 +27,9 @@ exam_sessions = {}
 
 # Sessions de révision post-امتحان : {user_id: review_dict}
 review_sessions = {}
+
+# Sélections multi-thèmes en cours : {user_id: {"subject": str, "selected": set()}}
+topic_selections = {}
 
 
 # ── Navigation principale ────────────────────────────────────────────────────
@@ -55,8 +60,26 @@ async def choose_subject(callback: CallbackQuery):
 async def nav_by_number(callback: CallbackQuery):
     subject = callback.data.replace("enav_number_", "")
     await callback.message.edit_text(
-        f"🔢 {subject_name(subject)} — اختر رقم الدرس:",
+        f"🔢 {subject_name(subject)} — كيف تريد الاختيار؟",
+        reply_markup=exam_number_mode_kb(subject)
+    )
+
+
+@router.callback_query(F.data.startswith("enum_specific_"))
+async def number_specific(callback: CallbackQuery):
+    subject = callback.data.replace("enum_specific_", "")
+    await callback.message.edit_text(
+        f"📖 {subject_name(subject)} — اختر رقم الدرس:",
         reply_markup=course_number_grid_kb(subject)
+    )
+
+
+@router.callback_query(F.data.startswith("enum_range_"))
+async def number_range(callback: CallbackQuery):
+    subject = callback.data.replace("enum_range_", "")
+    await callback.message.edit_text(
+        f"📚 {subject_name(subject)} — اختر الدرس الأول (البداية):",
+        reply_markup=courses_range_from_kb(subject, back_cb=f"enav_number_{subject}")
     )
 
 
@@ -83,9 +106,157 @@ async def grid_course_selected(callback: CallbackQuery):
 async def nav_by_topic(callback: CallbackQuery):
     subject = callback.data.replace("enav_topic_", "")
     await callback.message.edit_text(
-        f"📌 {subject_name(subject)} — اختر نطاق الدروس:",
-        reply_markup=exam_scope_kb(subject)
+        f"📚 {subject_name(subject)} — كيف تريد اختيار المواضيع؟",
+        reply_markup=exam_topic_mode_kb(subject)
     )
+
+
+@router.callback_query(F.data.startswith("etopic_single_"))
+async def topic_single(callback: CallbackQuery):
+    subject = callback.data.replace("etopic_single_", "")
+    await callback.message.edit_text(
+        f"📖 {subject_name(subject)} — اختر الموضوع:",
+        reply_markup=courses_kb(subject, back_cb=f"enav_topic_{subject}")
+    )
+
+
+@router.callback_query(F.data.startswith("etopic_multi_"))
+async def topic_multi(callback: CallbackQuery):
+    subject = callback.data.replace("etopic_multi_", "")
+    user_id = callback.from_user.id
+    topic_selections[user_id] = {"subject": subject, "selected": set()}
+    courses = COURSES_BY_SUBJECT.get(subject, [])
+    await callback.message.edit_text(
+        f"📚 {subject_name(subject)} — اختر المواضيع (يمكنك اختيار أكثر من موضوع):",
+        reply_markup=topic_multi_select_kb(subject, set(), courses)
+    )
+
+
+@router.callback_query(F.data.startswith("etoggle_"))
+async def topic_toggle(callback: CallbackQuery):
+    # etoggle_{subject}_{course_number}
+    rest    = callback.data.replace("etoggle_", "")
+    parts   = rest.rsplit("_", 1)
+    subject = parts[0]
+    cn      = int(parts[1])
+    user_id = callback.from_user.id
+
+    sel = topic_selections.setdefault(user_id, {"subject": subject, "selected": set()})
+    sel["subject"] = subject
+    if cn in sel["selected"]:
+        sel["selected"].discard(cn)
+    else:
+        sel["selected"].add(cn)
+
+    courses = COURSES_BY_SUBJECT.get(subject, [])
+    await callback.message.edit_reply_markup(
+        reply_markup=topic_multi_select_kb(subject, sel["selected"], courses)
+    )
+
+
+@router.callback_query(F.data.startswith("econfirm_multi_"))
+async def confirm_multi(callback: CallbackQuery):
+    subject = callback.data.replace("econfirm_multi_", "")
+    user_id = callback.from_user.id
+    sel     = topic_selections.get(user_id, {})
+    selected = sel.get("selected", set())
+    if not selected:
+        await callback.answer("اختر موضوعاً واحداً على الأقل!")
+        return
+    cns = sorted(selected)
+    context = "msel_" + "+".join(str(cn) for cn in cns)
+    questions = get_questions_for_courses(cns)
+    topics_labels = [
+        c["name"] for c in COURSES_BY_SUBJECT.get(subject, [])
+        if c["course_number"] in selected
+    ]
+    await callback.message.edit_text(
+        f"📚 {subject_name(subject)}\n"
+        f"📌 المواضيع: {' | '.join(topics_labels)}\n"
+        f"❓ عدد الأسئلة المتاحة: {len(questions)}\n\n"
+        "اختر عدد الأسئلة:",
+        reply_markup=question_count_kb(context)
+    )
+
+
+# ── المادة كاملاً (الفصل الثاني) ─────────────────────────────────────────────
+
+@router.callback_query(F.data.startswith("enav_s2_"))
+async def nav_full_subject(callback: CallbackQuery):
+    subject   = callback.data.replace("enav_s2_", "")
+    questions = get_questions_for_subject(subject)
+    if not questions:
+        await callback.answer("لا توجد أسئلة لهذه المادة حالياً.")
+        return
+    context = f"subj_{subject}"
+    await callback.message.edit_text(
+        f"📘 {subject_name(subject)} — المادة كاملاً\n"
+        f"❓ إجمالي الأسئلة المتاحة: {len(questions)}\n\n"
+        "اختر عدد الأسئلة:",
+        reply_markup=question_count_kb(context)
+    )
+
+
+# ── الامتحان الرسمي المباشر من القائمة الرئيسية ──────────────────────────────
+
+@router.callback_query(F.data == "menu_exam_direct")
+async def menu_exam_direct(callback: CallbackQuery):
+    await callback.message.edit_text(
+        "📝 الامتحان الرسمي\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "في وضع الامتحان الرسمي لا تظهر الإجابات أثناء الاختبار.\n"
+        "ستحصل على نتيجتك الكاملة في النهاية مع إمكانية مراجعة كل سؤال.\n\n"
+        "اختر المادة:",
+        reply_markup=subjects_kb("edirect_subj")
+    )
+
+
+@router.callback_query(F.data.startswith("edirect_subj_"))
+async def direct_subject_selected(callback: CallbackQuery):
+    subject   = callback.data.replace("edirect_subj_", "")
+    if subject not in SUBJECTS:
+        await callback.answer("مادة غير صحيحة.")
+        return
+    questions = get_questions_for_subject(subject)
+    if not questions:
+        await callback.answer("لا توجد أسئلة لهذه المادة حالياً.")
+        return
+    context = f"subj_{subject}"
+    await callback.message.edit_text(
+        f"📝 امتحان رسمي — {subject_name(subject)}\n"
+        f"❓ عدد الأسئلة المتاحة: {len(questions)}\n\n"
+        "اختر عدد الأسئلة:",
+        reply_markup=quick_exam_count_kb(context)
+    )
+
+
+@router.callback_query(F.data.startswith("qdirect_"))
+async def quick_direct_count(callback: CallbackQuery):
+    # qdirect_{n}_{context}
+    parts     = callback.data.split("_", 2)
+    count_str = parts[1]
+    context   = parts[2] if len(parts) > 2 else ""
+    questions = await _resolve_questions(callback, "exam", context)
+    if questions is None:
+        return
+    count     = parse_count(count_str, len(questions))
+    questions = questions[:count]
+    if not questions:
+        await callback.answer("لا توجد أسئلة متاحة!")
+        return
+    user_id = callback.from_user.id
+    exam_sessions[user_id] = {
+        "questions": questions,
+        "index": 0,
+        "correct": 0,
+        "wrong": 0,
+        "mode": "exam",
+        "start_time": time.time(),
+        "answered": set(),
+        "subject": questions[0]["subject"],
+        "answers": {},
+    }
+    await _send_question(callback, user_id)
 
 
 # ── نطاق: درس واحد ──────────────────────────────────────────────────────────
@@ -256,6 +427,12 @@ async def _resolve_questions(callback: CallbackQuery, mode: str, scope: str):
     if scope.startswith("subj_"):
         subject = scope.replace("subj_", "")
         return get_questions_for_subject(subject)
+
+    # msel_{cn1}+{cn2}+... (multi-topic selection)
+    if scope.startswith("msel_"):
+        cns_str = scope.replace("msel_", "")
+        cns = [int(x) for x in cns_str.split("+") if x]
+        return get_questions_for_courses(cns)
 
     await callback.answer("نطاق غير صحيح.")
     return None

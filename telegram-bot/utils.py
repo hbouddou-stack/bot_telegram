@@ -4,6 +4,12 @@ from data.mock_data import (
     COURSE_BY_NUMBER, COURSES_BY_SUBJECT
 )
 
+_DAYS_AR   = ["الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد"]
+_MONTHS_AR = [
+    "يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو",
+    "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر",
+]
+
 
 def get_gender_greeting(gender: str, male_msg: str, female_msg: str, neutral_msg: str) -> str:
     if gender == "male":
@@ -35,17 +41,14 @@ def wrong_message(gender: str, correct_letter: str, correct_text: str) -> str:
 # ── Filtrage par course_number (règle critique) ──────────────────────────────
 
 def get_questions_for_course(course_number: int) -> list:
-    """Retourne UNIQUEMENT les questions du cours identifié par course_number."""
     return [q for q in QUESTIONS_OFFICIELLES if q["course_number"] == course_number]
 
 
 def get_questions_for_course_range(from_cn: int, to_cn: int) -> list:
-    """Retourne les questions d'une plage de cours (from_cn à to_cn inclus)."""
     return [q for q in QUESTIONS_OFFICIELLES if from_cn <= q["course_number"] <= to_cn]
 
 
 def get_questions_for_subject(subject: str) -> list:
-    """Retourne toutes les questions d'une matière (tous ses cours)."""
     return [q for q in QUESTIONS_OFFICIELLES if q["subject"] == subject]
 
 
@@ -58,6 +61,11 @@ def get_question_by_id(qid: int):
         if q["id"] == qid:
             return q
     return None
+
+
+def get_questions_for_courses(course_numbers: list) -> list:
+    cns = set(course_numbers)
+    return [q for q in QUESTIONS_OFFICIELLES if q["course_number"] in cns]
 
 
 # ── Helpers cours ─────────────────────────────────────────────────────────────
@@ -117,12 +125,19 @@ def parse_count(count_str: str, available: int) -> int:
         return available
 
 
-def format_date(iso_str: str) -> str:
+def format_arabic_date(iso_str: str) -> str:
+    """تنسيق التاريخ بالعربية الكاملة: الجمعة 8 مايو 2026"""
     if not iso_str:
         return "غير معروف"
     try:
         from datetime import datetime
         dt = datetime.fromisoformat(iso_str)
-        return dt.strftime("%Y-%m-%d %H:%M")
+        day_name = _DAYS_AR[dt.weekday()]
+        month    = _MONTHS_AR[dt.month - 1]
+        return f"{day_name} {dt.day} {month} {dt.year} — {dt.hour:02d}:{dt.minute:02d}"
     except Exception:
         return iso_str
+
+
+def format_date(iso_str: str) -> str:
+    return format_arabic_date(iso_str)
