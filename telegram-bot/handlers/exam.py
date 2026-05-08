@@ -2,7 +2,7 @@ import random
 import time
 from aiogram import Router, F
 from aiogram.types import CallbackQuery
-from database import get_user, save_exam_result, save_user_error, clear_user_error, get_user_errors
+from database import get_user, save_exam_result, save_user_error, clear_user_error, get_user_errors, record_correct_answer
 from keyboards import (
     subjects_kb, exam_nav_mode_kb, exam_number_mode_kb, exam_topic_mode_kb,
     topic_multi_select_kb, exam_scope_kb, course_number_grid_kb,
@@ -93,6 +93,8 @@ async def grid_course_selected(callback: CallbackQuery):
     c = get_course(course_number)
     context = f"cn_{course_number}"
     await callback.message.edit_text(
+        f"✅ تم اختيار الدرس {course_number}\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━\n"
         f"📖 {c['name']}\n"
         f"❓ عدد الأسئلة المتاحة: {len(questions)}\n\n"
         "اختر عدد الأسئلة:",
@@ -322,8 +324,10 @@ async def range_to_selected(callback: CallbackQuery):
         await callback.answer("لا توجد أسئلة في هذا النطاق حالياً.")
         return
     context = f"range_{from_cn}_{to_cn}"
+    label = f"الدرس {from_cn}" if from_cn == to_cn else f"الدروس من {from_cn} إلى {to_cn}"
     await callback.message.edit_text(
-        f"📚 الدرس {from_cn} → الدرس {to_cn}\n"
+        f"✅ تم اختيار {label}\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━\n"
         f"❓ عدد الأسئلة المتاحة: {len(questions)}\n\n"
         "اختر عدد الأسئلة:",
         reply_markup=question_count_kb(context)
@@ -511,6 +515,7 @@ async def handle_answer(callback: CallbackQuery):
     if chosen == correct:
         session["correct"] += 1
         await clear_user_error(user_id, q_id)
+        await record_correct_answer(user_id, q_id)
     else:
         session["wrong"] += 1
         await save_user_error(user_id, q_id, q["subject"], chosen)

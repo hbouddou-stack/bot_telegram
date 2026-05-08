@@ -111,9 +111,14 @@ async def propose_correct(callback: CallbackQuery, state: FSMContext):
 
     subj_name = subject_name(data.get("subject", ""))
     await callback.message.edit_text(
-        f"✅ شكراً! تم إرسال اقتراحك للمراجعة.\n\n"
+        f"✅ شكراً جزيلاً على مساهمتك! 🙏\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━\n"
         f"📚 المادة: {subj_name}\n"
         f"❓ السؤال: {data.get('question', '')}\n\n"
-        "سيراجع الإدارة اقتراحك قريباً 🙏",
+        "📨 تم إرسال اقتراحك إلى الإدارة بنجاح.\n\n"
+        "سيتم مراجعة سؤالك من قِبل الإدارة، "
+        "وستُعلَم بالقرار إن قُبل.\n\n"
+        "نشجّعك على الاستمرار في المساهمة لمساعدة "
+        "زملائك الطلاب! 🌟",
         reply_markup=back_main_kb()
     )

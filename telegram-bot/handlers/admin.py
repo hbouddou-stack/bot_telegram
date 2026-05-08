@@ -8,7 +8,7 @@ from aiogram.types import Message, CallbackQuery
 from database import (
     get_global_admin_stats, get_stats_by_gender, get_top_error_questions,
     get_all_users, get_pending_proposals, update_proposal_status, get_user_count,
-    get_all_feedback, get_feedback_count_by_type, get_all_user_ids
+    get_all_feedback, get_feedback_count_by_type, get_all_user_ids, get_leaderboard
 )
 from keyboards import admin_menu_kb, back_main_kb, proposal_action_kb, broadcast_confirm_kb
 from utils import subject_name, score_percentage, format_date
@@ -318,6 +318,30 @@ async def admin_broadcast_send(callback: CallbackQuery, state: FSMContext):
         f"❌ فشل الإرسال: {failed}",
         reply_markup=admin_menu_kb()
     )
+
+
+@router.callback_query(F.data == "admin_leaderboard")
+async def admin_leaderboard(callback: CallbackQuery):
+    if not is_admin(callback.from_user.username):
+        await callback.answer("⛔ ليس لديك صلاحية.")
+        return
+
+    rows   = await get_leaderboard(limit=15)
+    medals = {1: "🥇", 2: "🥈", 3: "🥉"}
+    text   = "🏆 لوحة المتصدرين\n━━━━━━━━━━━━━━━━━━━━━━\n"
+
+    if not rows or all(r["unique_correct"] == 0 for r in rows):
+        text += "لا توجد بيانات بعد."
+    else:
+        for i, r in enumerate(rows, 1):
+            medal  = medals.get(i, f"{i}.")
+            gender = "👦" if r["gender"] == "male" else "👧" if r["gender"] == "female" else "👤"
+            name   = r["first_name"] or "مجهول"
+            uname  = f" (@{r['username']})" if r["username"] else ""
+            score  = r["unique_correct"]
+            text  += f"{medal} {gender} {name}{uname} — {score} سؤال\n"
+
+    await callback.message.edit_text(text, reply_markup=back_main_kb())
 
 
 @router.callback_query(F.data == "admin_feedback")

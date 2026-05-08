@@ -3,7 +3,8 @@ from aiogram.filters import Command
 from aiogram.types import Message, CallbackQuery
 from database import (
     get_user, get_stats_by_subject, get_exam_history,
-    get_user_errors, get_top_error_questions
+    get_user_errors, get_top_error_questions,
+    get_leaderboard, get_unique_correct_count
 )
 from keyboards import stats_menu_kb, back_stats_kb, back_main_kb
 from utils import score_percentage, mastery_emoji, subject_name, format_date
@@ -181,5 +182,35 @@ async def stats_by_subject_menu(callback: CallbackQuery):
             f"  ✅ صح: {row['total_correct'] or 0} | ❌ خطأ: {row['total_wrong'] or 0}\n"
             f"  📊 نسبة النجاح: {pct}%\n"
         )
+
+    await callback.message.edit_text(text, reply_markup=back_stats_kb())
+
+
+@router.callback_query(F.data == "menu_leaderboard")
+async def menu_leaderboard(callback: CallbackQuery):
+    user_id  = callback.from_user.id
+    rows     = await get_leaderboard(limit=10)
+    my_count = await get_unique_correct_count(user_id)
+
+    medals = {1: "🥇", 2: "🥈", 3: "🥉"}
+    text = (
+        "🏆 لوحة المتصدرين\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "الترتيب حسب عدد الإجابات الصحيحة الفريدة\n"
+        "(كل سؤال يُحسب مرة واحدة فقط)\n\n"
+    )
+
+    if not rows or all(r["unique_correct"] == 0 for r in rows):
+        text += "لا توجد بيانات بعد. ابدأ اختبارك الأول! 🚀"
+    else:
+        for i, r in enumerate(rows, 1):
+            medal  = medals.get(i, f"{i}.")
+            name   = r["first_name"] or "مجهول"
+            score  = r["unique_correct"]
+            marker = " ◄ أنت" if r["telegram_id"] == user_id else ""
+            text  += f"{medal} {name} — {score} سؤال{marker}\n"
+
+    text += f"\n━━━━━━━━━━━━━━━━━━━━━━\n"
+    text += f"📊 نتيجتك: {my_count} إجابة صحيحة فريدة"
 
     await callback.message.edit_text(text, reply_markup=back_stats_kb())

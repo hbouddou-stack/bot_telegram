@@ -87,6 +87,15 @@ async def init_db():
                 FOREIGN KEY(user_id) REFERENCES users(telegram_id)
             )
         """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS user_correct_answers (
+                user_id INTEGER,
+                question_id INTEGER,
+                answered_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (user_id, question_id),
+                FOREIGN KEY(user_id) REFERENCES users(telegram_id)
+            )
+        """)
         await db.commit()
 
 
@@ -343,3 +352,39 @@ async def get_all_user_ids() -> list:
         async with db.execute("SELECT telegram_id FROM users") as cursor:
             rows = await cursor.fetchall()
             return [r[0] for r in rows]
+
+
+async def record_correct_answer(user_id: int, question_id: int):
+    """Enregistre une bonne réponse unique par élève (INSERT OR IGNORE)."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT OR IGNORE INTO user_correct_answers (user_id, question_id) VALUES (?, ?)",
+            (user_id, question_id)
+        )
+        await db.commit()
+
+
+async def get_unique_correct_count(user_id: int) -> int:
+    """Retourne le nombre de questions distinctes réussies par un élève."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT COUNT(*) FROM user_correct_answers WHERE user_id = ?", (user_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+            return row[0] if row else 0
+
+
+async def get_leaderboard(limit: int = 10) -> list:
+    """Classement des élèves par nombre de bonnes réponses uniques."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("""
+            SELECT u.telegram_id, u.first_name, u.username, u.gender,
+                   COUNT(uca.question_id) as unique_correct
+            FROM users u
+            LEFT JOIN user_correct_answers uca ON u.telegram_id = uca.user_id
+            GROUP BY u.telegram_id
+            ORDER BY unique_correct DESC
+            LIMIT ?
+        """, (limit,)) as cursor:
+            return await cursor.fetchall()
