@@ -374,7 +374,11 @@ async def range_from_selected(callback: CallbackQuery):
     subject = parts[0]
     from_cn = int(parts[1])
     await callback.message.edit_text(
-        f"📚 {subject_name(subject)} — اختر الدرس الأخير (النهاية):",
+        f"✅ تم اختيار الدرس {from_cn} كبداية\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"📚 {subject_name(subject)}\n\n"
+        f"اختر الدرس الأخير (النهاية):\n"
+        f"الدرس ✅ {from_cn} محدد تلقائياً كبداية",
         reply_markup=courses_range_to_kb(subject, from_cn)
     )
 

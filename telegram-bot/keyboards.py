@@ -56,7 +56,10 @@ def main_menu_kb():
             InlineKeyboardButton(text="🏆 الترتيب",                 callback_data="menu_leaderboard"),
             InlineKeyboardButton(text="📬 ركن الطالب",              callback_data="menu_corner"),
         ],
-        [InlineKeyboardButton(text="📖 كيف أستخدم البوت؟",          callback_data="menu_tutorial")],
+        [
+            InlineKeyboardButton(text="📖 كيف أستخدم البوت؟",       callback_data="menu_tutorial"),
+            InlineKeyboardButton(text="📋 اقتراحاتي",               callback_data="corner_my_proposals"),
+        ],
     ])
 
 
@@ -174,9 +177,23 @@ def courses_range_from_kb(subject: str, back_cb: str = None):
 
 
 def courses_range_to_kb(subject: str, from_cn: int):
+    """Show course numbers >= from_cn; mark from_cn with ✅ to confirm selection."""
     courses = COURSES_BY_SUBJECT.get(subject, [])
-    numbers = [c["course_number"] for c in courses if c["course_number"] >= from_cn]
-    rows = _number_grid(numbers, f"erange_to_{subject}_{from_cn}")
+    rows = []
+    row  = []
+    for c in courses:
+        n     = c["course_number"]
+        if n >= from_cn:
+            label = f"✅ {n}" if n == from_cn else str(n)
+            row.append(InlineKeyboardButton(
+                text=label,
+                callback_data=f"erange_to_{subject}_{from_cn}_{n}"
+            ))
+            if len(row) == 5:
+                rows.append(row)
+                row = []
+    if row:
+        rows.append(row)
     rows.append([InlineKeyboardButton(text="رجوع ▶️", callback_data=f"escope_range_{subject}")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -252,22 +269,27 @@ def answer_kb(q_id: int, choices: dict):
 
 def exam_question_nav_kb(q_id: int, choices: dict, current_idx: int, total: int,
                           answered_count: int, is_answered: bool = False, chosen: str = None):
-    """Keyboard for exam mode with free navigation and answer modification."""
+    """Keyboard for exam mode: 2-column answer grid + free navigation."""
     rows = []
-    for letter, text in choices.items():
-        if is_answered and letter == chosen:
-            btn_text = f"✓ {letter}. {text}"
-        else:
-            btn_text = f"{letter}. {text}"
-        rows.append([InlineKeyboardButton(text=btn_text, callback_data=f"answer_{q_id}_{letter}")])
+    # Afficher les choix en grille 2 colonnes (style carré)
+    items = list(choices.items())
+    for i in range(0, len(items), 2):
+        row = []
+        for letter, text in items[i:i + 2]:
+            if is_answered and letter == chosen:
+                btn_text = f"✓ {letter}. {text}"
+            else:
+                btn_text = f"□ {letter}. {text}"
+            row.append(InlineKeyboardButton(text=btn_text, callback_data=f"answer_{q_id}_{letter}"))
+        rows.append(row)
 
     rows.append([InlineKeyboardButton(text="⭐ حفظ في المفضلة", callback_data=f"fav_add_{q_id}")])
 
     nav = []
     if current_idx > 0:
-        nav.append(InlineKeyboardButton(text="السابق ▶️", callback_data="exam_prev"))
+        nav.append(InlineKeyboardButton(text="◀️ السابق", callback_data="exam_prev"))
     if current_idx < total - 1:
-        nav.append(InlineKeyboardButton(text="◀️ التالي", callback_data="exam_next"))
+        nav.append(InlineKeyboardButton(text="التالي ▶️", callback_data="exam_next"))
     if nav:
         rows.append(nav)
 
@@ -281,7 +303,7 @@ def exam_question_nav_kb(q_id: int, choices: dict, current_idx: int, total: int,
 
 def next_question_kb():
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="◀️ السؤال التالي",   callback_data="next_q")],
+        [InlineKeyboardButton(text="السؤال التالي ▶️",   callback_data="next_q")],
         [InlineKeyboardButton(text="🚪 أنهي الاختبار",   callback_data="end_exam")],
     ])
 
@@ -308,9 +330,9 @@ def end_exam_with_review_kb():
 def exam_review_nav_kb(current: int, total: int):
     nav = []
     if current > 0:
-        nav.append(InlineKeyboardButton(text="السابق ▶️", callback_data="rev_prev"))
+        nav.append(InlineKeyboardButton(text="◀️ السابق", callback_data="rev_prev"))
     if current < total - 1:
-        nav.append(InlineKeyboardButton(text="◀️ التالي", callback_data="rev_next"))
+        nav.append(InlineKeyboardButton(text="التالي ▶️", callback_data="rev_next"))
     rows = []
     if nav:
         rows.append(nav)
@@ -326,9 +348,9 @@ def exam_review_nav_kb(current: int, total: int):
 def tutorial_nav_kb(page: int, total: int = 3):
     nav = []
     if page > 1:
-        nav.append(InlineKeyboardButton(text="السابق ▶️",  callback_data=f"tutorial_p{page - 1}"))
+        nav.append(InlineKeyboardButton(text="◀️ السابق",  callback_data=f"tutorial_p{page - 1}"))
     if page < total:
-        nav.append(InlineKeyboardButton(text="◀️ التالي",  callback_data=f"tutorial_p{page + 1}"))
+        nav.append(InlineKeyboardButton(text="التالي ▶️",  callback_data=f"tutorial_p{page + 1}"))
     rows = []
     if nav:
         rows.append(nav)
