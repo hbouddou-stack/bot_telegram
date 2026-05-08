@@ -1,0 +1,316 @@
+Créer un bot Telegram en Python (aiogram ou python-telegram-bot).
+
+Le bot est une plateforme éducative complète en sciences religieuses appelée :
+
+🏛️ "أكاديمية الإمام الباجي للعلوم الشرعية"
+
+Objectif :
+- apprentissage structuré
+- examens interactifs
+- suivi des élèves
+- statistiques avancées
+- dashboard admin
+- personnalisation utilisateur
+
+━━━━━━━━━━━━━━━━━━━━━━━
+🌍 LANGUE & UX
+━━━━━━━━━━━━━━━━━━━━━━━
+- Tout le bot en ARABE
+- interface uniquement en boutons inline Telegram
+- UX simple, fluide et rapide
+- ton éducatif et motivant
+
+━━━━━━━━━━━━━━━━━━━━━━━
+🏛️ IDENTITÉ DE L’ACADÉMIE
+━━━━━━━━━━━━━━━━━━━━━━━
+
+Nom officiel :
+"أكاديمية الإمام الباجي للعلوم الشرعية"
+
+Utilisation :
+- message de bienvenue
+- messages de motivation (occasionnel)
+- branding léger dans l’expérience utilisateur
+
+━━━━━━━━━━━━━━━━━━━━━━━
+👋 ONBOARDING (/start)
+━━━━━━━━━━━━━━━━━━━━━━━
+
+Message de bienvenue :
+
+"مرحباً بك في أكاديمية الإمام الباجي للعلوم الشرعية 👋
+
+نحن سعداء بانضمامك إلينا في رحلة طلب العلم الشرعي 📚"
+
+Puis demander :
+
+"هل أنت أخ أم أخت؟ 👇"
+
+Boutons :
+👦 أخ
+👧 أخت
+
+Cette information est stockée UNE SEULE FOIS dans le profil utilisateur.
+
+━━━━━━━━━━━━━━━━━━━━━━━
+👤 PROFIL UTILISATEUR
+━━━━━━━━━━━━━━━━━━━━━━━
+
+Chaque utilisateur contient :
+
+- Telegram ID (unique obligatoire)
+- prénom (Telegram)
+- genre (male / female / null)
+- exams_count
+- total_score
+- correct_answers
+- wrong_answers
+- last_active
+
+━━━━━━━━━━━━━━━━━━━━━━━
+📌 UTILISATION DU GENRE
+━━━━━━━━━━━━━━━━━━━━━━━
+
+Utilisé uniquement pour :
+
+- personnalisation des messages
+
+Exemples :
+
+👦 "يا أخي 👏 أحسنت"
+👧 "يا أختي 👏 أحسنتِ"
+
+Si null → messages neutres
+
+━━━━━━━━━━━━━━━━━━━━━━━
+📚 STRUCTURE PÉDAGOGIQUE
+━━━━━━━━━━━━━━━━━━━━━━━
+
+Matières :
+- الفقه
+- السيرة النبوية
+- النحو
+- التجويد
+- التوحيد والعقيدة
+
+Organisation :
+- matière
+- موضوع
+- فصل (flexible)
+- درس
+
+━━━━━━━━━━━━━━━━━━━━━━━
+📡 SYSTÈME DE QUESTIONS (RÈGLE CRITIQUE)
+━━━━━━━━━━━━━━━━━━━━━━━
+
+IMPORTANT :
+
+- Aucune génération automatique de questions
+- Toutes les questions viennent uniquement de la base de données
+
+Base actuelle :
+- mock data dans le code
+
+Future migration :
+- Google Sheets
+
+Deux tables :
+
+1. questions_officielles (utilisées dans examens)
+2. questions_proposees (élèves)
+
+━━━━━━━━━━━━━━━━━━━━━━━
+🧪 EXAMENS
+━━━━━━━━━━━━━━━━━━━━━━━
+
+Étapes :
+
+1. Choisir matière
+2. Choisir mode :
+
+📖 حسب الدروس
+🧩 حسب الموضوع
+
+3. Choisir plage :
+- cours unique
+- intervalle de cours
+- chapitre complet
+
+4. Nombre de questions :
+- 5
+- 10
+- 20
+- جميع الأسئلة المتاحة
+
+━━━━━━━━━━━━━━━━━━━━━━━
+❓ MODES D’EXAMEN
+━━━━━━━━━━━━━━━━━━━━━━━
+
+📘 Normal
+⏱️ Chrono
+🎲 Aléatoire
+❌ Erreurs uniquement
+
+━━━━━━━━━━━━━━━━━━━━━━━
+📊 STATISTIQUES (/stats)
+━━━━━━━━━━━━━━━━━━━━━━━
+
+Menu :
+
+📈 générales
+📚 maîtrise
+⚠️ analyse
+❌ erreurs
+📊 par matière
+
+━━━━━━━━━━━━━━━━━━━━━━━
+📈 STATISTIQUES GLOBALES
+━━━━━━━━━━━━━━━━━━━━━━━
+
+- examens total
+- questions total
+- bonnes réponses
+- mauvaises réponses
+- taux réussite
+- meilleure note
+
+━━━━━━━━━━━━━━━━━━━━━━━
+📚 MAÎTRISE PAR MATIÈRE
+━━━━━━━━━━━━━━━━━━━━━━━
+
+- calcul progression
+- score par matière
+
+━━━━━━━━━━━━━━━━━━━━━━━
+👥 STATISTIQUES PAR GENRE (ADMIN)
+━━━━━━━━━━━━━━━━━━━━━━━
+
+Afficher :
+
+- nombre garçons / filles
+- activité par groupe
+- taux de réussite par groupe
+- moyenne de score par groupe
+
+Exemple :
+
+👦 garçons → 62% réussite  
+👧 filles → 74% réussite
+
+━━━━━━━━━━━━━━━━━━━━━━━
+⚠️ ANALYSE PÉDAGOGIQUE
+━━━━━━━━━━━━━━━━━━━━━━━
+
+- matières faibles
+- leçons difficiles
+- erreurs fréquentes
+
+━━━━━━━━━━━━━━━━━━━━━━━
+❌ QUESTIONS DIFFICILES
+━━━━━━━━━━━━━━━━━━━━━━━
+
+Top questions les plus ratées
+
+━━━━━━━━━━━━━━━━━━━━━━━
+⭐ FAVORIS
+━━━━━━━━━━━━━━━━━━━━━━━
+
+- ajouter question favoris
+- revoir questions
+- supprimer favoris
+
+━━━━━━━━━━━━━━━━━━━━━━━
+❌ ERREURS
+━━━━━━━━━━━━━━━━━━━━━━━
+
+- stockage erreurs automatiques
+- /errors
+- révision erreurs uniquement
+
+━━━━━━━━━━━━━━━━━━━━━━━
+📚 HISTORIQUE
+━━━━━━━━━━━━━━━━━━━━━━━
+
+- examens passés
+- scores
+- modes utilisés
+- dates
+
+━━━━━━━━━━━━━━━━━━━━━━━
+➕ PROPOSITION DE QUESTIONS (ÉLÈVES)
+━━━━━━━━━━━━━━━━━━━━━━━
+
+Les élèves peuvent proposer :
+
+- matière
+- thème
+- leçon
+- question
+- choix A/B/C/D
+- réponse correcte
+
+Stockage :
+- questions_proposees
+
+━━━━━━━━━━━━━━━━━━━━━━━
+⚠️ RÈGLE IMPORTANTE PROPOSITIONS
+━━━━━━━━━━━━━━━━━━━━━━━
+
+- Les questions proposées sont totalement isolées
+- Elles ne sont jamais utilisées dans examens
+- Elles n’influencent pas les statistiques
+- Elles servent uniquement à validation admin
+
+━━━━━━━━━━━━━━━━━━━━━━━
+🧑‍🏫 DASHBOARD ADMIN (/admin)
+━━━━━━━━━━━━━━━━━━━━━━━
+
+Menu :
+
+📈 statistiques générales
+📚 matières difficiles
+❌ questions les plus ratées
+👤 suivi élèves
+📈 progression
+⚠️ signalements
+➕ gestion questions
+📝 questions proposées
+👥 stats par genre
+
+━━━━━━━━━━━━━━━━━━━━━━━
+📝 GESTION QUESTIONS PROPOSÉES
+━━━━━━━━━━━━━━━━━━━━━━━
+
+Admin peut :
+
+- voir
+- accepter
+- modifier
+- refuser
+
+Si acceptée :
+→ ajout dans questions_officielles
+
+━━━━━━━━━━━━━━━━━━━━━━━
+⚙️ ARCHITECTURE TECHNIQUE
+━━━━━━━━━━━━━━━━━━━━━━━
+
+- mock data au début
+- migration Google Sheets plus tard
+- séparation stricte logique / données
+- stockage user_id obligatoire
+- gender optionnel
+- inline buttons obligatoires
+
+━━━━━━━━━━━━━━━━━━━━━━━
+🎯 OBJECTIF FINAL
+━━━━━━━━━━━━━━━━━━━━━━━
+
+Créer une plateforme éducative complète permettant :
+
+- apprentissage structuré
+- suivi intelligent des élèves
+- analyse pédagogique avancée
+- personnalisation utilisateur
+- progression vers maîtrise 100%
+- validation de contenu par les enseignants
