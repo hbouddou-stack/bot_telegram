@@ -9,7 +9,7 @@ from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
 
 from database import init_db
-from handlers import start, exam, stats, errors_favorites, propose, admin, feedback
+from handlers import start, exam, stats, errors_favorites, propose, admin, feedback, contributions
 
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 if not TOKEN:
@@ -36,6 +36,7 @@ def _build_dispatcher() -> tuple:
     dp.include_router(stats.router)
     dp.include_router(errors_favorites.router)
     dp.include_router(propose.router)
+    dp.include_router(contributions.router)
     dp.include_router(feedback.router)
     dp.include_router(admin.router)
     return bot, dp
@@ -56,15 +57,15 @@ async def main():
     await init_db()
     logger.info("Database ready.")
 
-    backoff = 5          # seconds to wait before first retry
-    max_backoff = 120    # cap at 2 minutes
+    backoff = 5
+    max_backoff = 120
 
     while True:
         try:
             logger.info("Starting bot polling...")
             await _run_once()
             logger.info("Polling stopped cleanly — restarting immediately.")
-            backoff = 5  # reset after clean run
+            backoff = 5
         except asyncio.CancelledError:
             logger.info("Bot cancelled — shutting down.")
             break

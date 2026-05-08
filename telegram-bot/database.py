@@ -61,17 +61,32 @@ async def init_db():
             CREATE TABLE IF NOT EXISTS questions_proposees (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER,
+                username TEXT DEFAULT '',
+                first_name TEXT DEFAULT '',
                 subject TEXT,
                 topic TEXT,
                 lesson TEXT,
+                course_number INTEGER DEFAULT 0,
                 question TEXT,
                 choice_a TEXT,
                 choice_b TEXT,
                 choice_c TEXT,
                 choice_d TEXT,
                 correct_answer TEXT,
+                difficulty TEXT DEFAULT 'medium',
+                tags TEXT DEFAULT '',
                 status TEXT DEFAULT 'pending',
+                admin_feedback TEXT DEFAULT '',
+                is_starred INTEGER DEFAULT 0,
+                rejection_reason TEXT DEFAULT '',
+                modified_question TEXT DEFAULT '',
+                modified_choice_a TEXT DEFAULT '',
+                modified_choice_b TEXT DEFAULT '',
+                modified_choice_c TEXT DEFAULT '',
+                modified_choice_d TEXT DEFAULT '',
+                modified_correct_answer TEXT DEFAULT '',
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                reviewed_at TEXT DEFAULT '',
                 FOREIGN KEY(user_id) REFERENCES users(telegram_id)
             )
         """)
@@ -96,8 +111,62 @@ async def init_db():
                 FOREIGN KEY(user_id) REFERENCES users(telegram_id)
             )
         """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS question_reports (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER,
+                username TEXT DEFAULT '',
+                first_name TEXT DEFAULT '',
+                report_type TEXT,
+                question_id INTEGER DEFAULT 0,
+                target TEXT DEFAULT 'official',
+                notes TEXT DEFAULT '',
+                status TEXT DEFAULT 'pending',
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY(user_id) REFERENCES users(telegram_id)
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS moderation_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                admin_id INTEGER,
+                admin_username TEXT,
+                action TEXT,
+                target_type TEXT,
+                target_id INTEGER,
+                details TEXT DEFAULT '',
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        # Migration: add any missing columns to questions_proposees
+        _new_columns = [
+            ("username", "TEXT DEFAULT ''"),
+            ("first_name", "TEXT DEFAULT ''"),
+            ("course_number", "INTEGER DEFAULT 0"),
+            ("difficulty", "TEXT DEFAULT 'medium'"),
+            ("tags", "TEXT DEFAULT ''"),
+            ("admin_feedback", "TEXT DEFAULT ''"),
+            ("is_starred", "INTEGER DEFAULT 0"),
+            ("rejection_reason", "TEXT DEFAULT ''"),
+            ("modified_question", "TEXT DEFAULT ''"),
+            ("modified_choice_a", "TEXT DEFAULT ''"),
+            ("modified_choice_b", "TEXT DEFAULT ''"),
+            ("modified_choice_c", "TEXT DEFAULT ''"),
+            ("modified_choice_d", "TEXT DEFAULT ''"),
+            ("modified_correct_answer", "TEXT DEFAULT ''"),
+            ("reviewed_at", "TEXT DEFAULT ''"),
+        ]
+        for col_name, col_def in _new_columns:
+            try:
+                await db.execute(
+                    f"ALTER TABLE questions_proposees ADD COLUMN {col_name} {col_def}"
+                )
+            except Exception:
+                pass  # column already exists
         await db.commit()
 
+
+# ── USERS ──────────────────────────────────────────────────────────────────────
 
 async def get_user(telegram_id: int):
     async with aiosqlite.connect(DB_PATH) as db:
@@ -147,6 +216,8 @@ async def save_exam_result(user_id: int, subject: str, mode: str, questions_coun
         await db.commit()
 
 
+# ── ERRORS ─────────────────────────────────────────────────────────────────────
+
 async def save_user_error(user_id: int, question_id: int, subject: str, wrong_answer: str):
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("""
@@ -172,6 +243,8 @@ async def clear_user_error(user_id: int, question_id: int):
                          (user_id, question_id))
         await db.commit()
 
+
+# ── FAVORITES ──────────────────────────────────────────────────────────────────
 
 async def add_favorite(user_id: int, question_id: int, subject: str):
     async with aiosqlite.connect(DB_PATH) as db:
@@ -203,6 +276,8 @@ async def get_user_favorites(user_id: int):
             return [r["question_id"] for r in rows]
 
 
+# ── HISTORY ────────────────────────────────────────────────────────────────────
+
 async def get_exam_history(user_id: int, limit: int = 10):
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
@@ -212,6 +287,8 @@ async def get_exam_history(user_id: int, limit: int = 10):
         """, (user_id, limit)) as cursor:
             return await cursor.fetchall()
 
+
+# ── STATS ──────────────────────────────────────────────────────────────────────
 
 async def get_all_users():
     async with aiosqlite.connect(DB_PATH) as db:
@@ -279,44 +356,54 @@ async def get_top_error_questions():
             return await cursor.fetchall()
 
 
-async def save_proposed_question(user_id: int, data: dict):
-    async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute("""
-            INSERT INTO questions_proposees
-            (user_id, subject, topic, lesson, question, choice_a, choice_b, choice_c, choice_d, correct_answer)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            user_id,
-            data["subject"], data["topic"], data["lesson"],
-            data["question"],
-            data["choice_a"], data["choice_b"], data["choice_c"], data["choice_d"],
-            data["correct_answer"]
-        ))
-        await db.commit()
-
-
-async def get_pending_proposals():
-    async with aiosqlite.connect(DB_PATH) as db:
-        db.row_factory = aiosqlite.Row
-        async with db.execute(
-            "SELECT * FROM questions_proposees WHERE status = 'pending' ORDER BY created_at"
-        ) as cursor:
-            return await cursor.fetchall()
-
-
-async def update_proposal_status(proposal_id: int, status: str):
-    async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute("UPDATE questions_proposees SET status = ? WHERE id = ?",
-                         (status, proposal_id))
-        await db.commit()
-
-
 async def get_user_count():
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute("SELECT COUNT(*) FROM users") as cursor:
             row = await cursor.fetchone()
             return row[0]
 
+
+async def get_all_user_ids() -> list:
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute("SELECT telegram_id FROM users") as cursor:
+            rows = await cursor.fetchall()
+            return [r[0] for r in rows]
+
+
+async def record_correct_answer(user_id: int, question_id: int):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT OR IGNORE INTO user_correct_answers (user_id, question_id) VALUES (?, ?)",
+            (user_id, question_id)
+        )
+        await db.commit()
+
+
+async def get_unique_correct_count(user_id: int) -> int:
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT COUNT(*) FROM user_correct_answers WHERE user_id = ?", (user_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+            return row[0] if row else 0
+
+
+async def get_leaderboard(limit: int = 10) -> list:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("""
+            SELECT u.telegram_id, u.first_name, u.username, u.gender,
+                   COUNT(uca.question_id) as unique_correct
+            FROM users u
+            LEFT JOIN user_correct_answers uca ON u.telegram_id = uca.user_id
+            GROUP BY u.telegram_id
+            ORDER BY unique_correct DESC
+            LIMIT ?
+        """, (limit,)) as cursor:
+            return await cursor.fetchall()
+
+
+# ── FEEDBACK ───────────────────────────────────────────────────────────────────
 
 async def save_feedback(user_id: int, first_name: str, username: str,
                         feedback_type: str, content: str):
@@ -347,35 +434,48 @@ async def get_feedback_count_by_type():
             return await cursor.fetchall()
 
 
-async def get_all_user_ids() -> list:
-    async with aiosqlite.connect(DB_PATH) as db:
-        async with db.execute("SELECT telegram_id FROM users") as cursor:
-            rows = await cursor.fetchall()
-            return [r[0] for r in rows]
+# ── PROPOSALS ──────────────────────────────────────────────────────────────────
 
-
-async def record_correct_answer(user_id: int, question_id: int):
-    """Enregistre une bonne réponse unique par élève (INSERT OR IGNORE)."""
+async def save_proposed_question(user_id: int, data: dict,
+                                  username: str = "", first_name: str = ""):
     async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute(
-            "INSERT OR IGNORE INTO user_correct_answers (user_id, question_id) VALUES (?, ?)",
-            (user_id, question_id)
-        )
+        await db.execute("""
+            INSERT INTO questions_proposees
+            (user_id, username, first_name, subject, topic, lesson, course_number,
+             question, choice_a, choice_b, choice_c, choice_d, correct_answer)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            user_id,
+            username or "", first_name or "",
+            data.get("subject", ""), data.get("topic", ""), data.get("lesson", ""),
+            data.get("course_number", 0),
+            data.get("question", ""),
+            data.get("choice_a", ""), data.get("choice_b", ""),
+            data.get("choice_c", ""), data.get("choice_d", ""),
+            data.get("correct_answer", "")
+        ))
         await db.commit()
 
 
-async def get_unique_correct_count(user_id: int) -> int:
-    """Retourne le nombre de questions distinctes réussies par un élève."""
+async def get_proposal_by_id(proposal_id: int):
     async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
         async with db.execute(
-            "SELECT COUNT(*) FROM user_correct_answers WHERE user_id = ?", (user_id,)
+            "SELECT * FROM questions_proposees WHERE id = ?", (proposal_id,)
         ) as cursor:
-            row = await cursor.fetchone()
-            return row[0] if row else 0
+            return await cursor.fetchone()
+
+
+async def get_pending_proposals():
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM questions_proposees WHERE status = 'pending' ORDER BY created_at"
+        ) as cursor:
+            return await cursor.fetchall()
 
 
 async def get_user_proposals(user_id: int) -> list:
-    """Get all proposals submitted by a specific user."""
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute(
@@ -385,17 +485,134 @@ async def get_user_proposals(user_id: int) -> list:
             return await cursor.fetchall()
 
 
-async def get_leaderboard(limit: int = 10) -> list:
-    """Classement des élèves par nombre de bonnes réponses uniques."""
+async def get_proposals_in_course(subject: str, course_number: int,
+                                   accepted_only: bool = True) -> list:
+    if accepted_only:
+        statuses = ('accepted', 'accepted_modified')
+        placeholders = ",".join("?" * len(statuses))
+        query = f"""
+            SELECT * FROM questions_proposees
+            WHERE subject = ? AND course_number = ? AND status IN ({placeholders})
+            ORDER BY is_starred DESC, created_at DESC
+        """
+        params = [subject, course_number] + list(statuses)
+    else:
+        query = "SELECT * FROM questions_proposees WHERE subject = ? AND course_number = ? ORDER BY created_at DESC"
+        params = [subject, course_number]
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(query, params) as cursor:
+            return await cursor.fetchall()
+
+
+async def get_proposals_subjects_summary() -> dict:
+    """Returns {subject: {course_number: count}} for accepted proposals."""
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute("""
-            SELECT u.telegram_id, u.first_name, u.username, u.gender,
-                   COUNT(uca.question_id) as unique_correct
-            FROM users u
-            LEFT JOIN user_correct_answers uca ON u.telegram_id = uca.user_id
-            GROUP BY u.telegram_id
-            ORDER BY unique_correct DESC
-            LIMIT ?
+            SELECT subject, course_number, COUNT(*) as cnt
+            FROM questions_proposees
+            WHERE status IN ('accepted', 'accepted_modified')
+            GROUP BY subject, course_number
+        """) as cursor:
+            rows = await cursor.fetchall()
+    result: dict = {}
+    for row in rows:
+        subj = row["subject"]
+        cn = row["course_number"]
+        if subj not in result:
+            result[subj] = {}
+        result[subj][cn] = row["cnt"]
+    return result
+
+
+async def update_proposal_status(proposal_id: int, status: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "UPDATE questions_proposees SET status = ?, reviewed_at = ? WHERE id = ?",
+            (status, datetime.now().isoformat(), proposal_id)
+        )
+        await db.commit()
+
+
+async def update_proposal_full(proposal_id: int, **kwargs):
+    """Update any subset of proposal fields dynamically."""
+    if not kwargs:
+        return
+    kwargs["reviewed_at"] = datetime.now().isoformat()
+    set_clause = ", ".join(f"{k} = ?" for k in kwargs)
+    values = list(kwargs.values()) + [proposal_id]
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            f"UPDATE questions_proposees SET {set_clause} WHERE id = ?", values
+        )
+        await db.commit()
+
+
+async def get_proposals_count_by_status() -> dict:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("""
+            SELECT status, COUNT(*) as cnt FROM questions_proposees GROUP BY status
+        """) as cursor:
+            rows = await cursor.fetchall()
+    return {r["status"]: r["cnt"] for r in rows}
+
+
+# ── REPORTS ────────────────────────────────────────────────────────────────────
+
+async def save_report(user_id: int, username: str, first_name: str,
+                      report_type: str, question_id: int, target: str,
+                      notes: str = "") -> int:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute("""
+            INSERT INTO question_reports
+            (user_id, username, first_name, report_type, question_id, target, notes)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (user_id, username or "", first_name or "",
+              report_type, question_id, target, notes))
+        await db.commit()
+        return cursor.lastrowid
+
+
+async def get_pending_reports(limit: int = 20) -> list:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("""
+            SELECT * FROM question_reports
+            WHERE status = 'pending'
+            ORDER BY created_at DESC LIMIT ?
         """, (limit,)) as cursor:
             return await cursor.fetchall()
+
+
+async def update_report_status(report_id: int, status: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "UPDATE question_reports SET status = ? WHERE id = ?", (status, report_id)
+        )
+        await db.commit()
+
+
+async def get_reports_count() -> dict:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("""
+            SELECT status, COUNT(*) as cnt FROM question_reports GROUP BY status
+        """) as cursor:
+            rows = await cursor.fetchall()
+    return {r["status"]: r["cnt"] for r in rows}
+
+
+# ── MODERATION LOGS ────────────────────────────────────────────────────────────
+
+async def log_moderation_action(admin_id: int, admin_username: str,
+                                 action: str, target_type: str,
+                                 target_id: int, details: str = ""):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            INSERT INTO moderation_logs
+            (admin_id, admin_username, action, target_type, target_id, details)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (admin_id, admin_username or "", action, target_type, target_id, details))
+        await db.commit()

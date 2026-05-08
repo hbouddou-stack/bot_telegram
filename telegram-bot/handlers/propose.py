@@ -11,14 +11,14 @@ router = Router()
 
 
 class ProposeQuestion(StatesGroup):
-    subject = State()
-    topic = State()
-    lesson = State()
-    question = State()
-    choice_a = State()
-    choice_b = State()
-    choice_c = State()
-    choice_d = State()
+    subject        = State()
+    topic          = State()
+    lesson         = State()
+    question       = State()
+    choice_a       = State()
+    choice_b       = State()
+    choice_c       = State()
+    choice_d       = State()
     correct_answer = State()
 
 
@@ -106,7 +106,12 @@ async def propose_correct(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     data["correct_answer"] = correct
 
-    await save_proposed_question(callback.from_user.id, data)
+    await save_proposed_question(
+        user_id=callback.from_user.id,
+        data=data,
+        username=callback.from_user.username or "",
+        first_name=callback.from_user.first_name or "",
+    )
     await state.clear()
 
     subj_name = subject_name(data.get("subject", ""))
@@ -116,9 +121,7 @@ async def propose_correct(callback: CallbackQuery, state: FSMContext):
         f"📚 المادة: {subj_name}\n"
         f"❓ السؤال: {data.get('question', '')}\n\n"
         "📨 تم إرسال اقتراحك إلى الإدارة بنجاح.\n\n"
-        "سيتم مراجعة سؤالك من قِبل الإدارة، "
-        "وستُعلَم بالقرار إن قُبل.\n\n"
-        "نشجّعك على الاستمرار في المساهمة لمساعدة "
-        "زملائك الطلاب! 🌟",
+        "ستُعلَم بالقرار مباشرةً عبر الرسائل الخاصة إن شاء الله. 🌟\n\n"
+        "نشجّعك على الاستمرار في المساهمة لمساعدة زملائك الطلاب! 💪",
         reply_markup=back_main_kb()
     )
