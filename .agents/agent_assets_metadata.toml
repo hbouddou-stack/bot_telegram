@@ -1,0 +1,8 @@
+uploads = []
+generated = []
+
+[[outputs]]
+id = "dNWXPL4x4pAEDgbdvh1SJ"
+uri = "file://DEPLOY.md"
+type = "text"
+title = "Guide de déploiement complet"
