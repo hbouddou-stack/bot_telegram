@@ -46,7 +46,7 @@ def _proposal_to_question(p) -> dict:
         "question":      q_text,
         "choices":       {"A": choice_a, "B": choice_b, "C": choice_c, "D": choice_d},
         "correct":       correct,
-        "explanation":   p.get("admin_feedback", "") or "",
+        "explanation":   (p["admin_feedback"] or "") if p["admin_feedback"] else "",
         "source":        source,
         "_proposal_id":  p["id"],
     }

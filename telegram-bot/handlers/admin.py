@@ -764,7 +764,7 @@ async def admin_logs(callback: CallbackQuery):
             admin_name = f"@{lg['admin_username']}" if lg["admin_username"] else f"#{lg['admin_id']}"
             action     = ACTION_LABELS.get(lg["action"], lg["action"])
             date       = (lg["created_at"] or "")[:16].replace("T", " ")
-            details    = f" — {lg['details'][:40]}" if lg.get("details") else ""
+            details    = f" — {lg['details'][:40]}" if lg["details"] else ""
             text      += f"\n🔹 {admin_name} → {action}{details}\n   📅 {date}\n"
     if len(text) > 4000:
         text = text[:3990] + "\n..."

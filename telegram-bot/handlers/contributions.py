@@ -13,6 +13,7 @@ from keyboards import (
     contributions_menu_kb, my_proposals_list_kb, my_proposal_detail_kb,
     contrib_subjects_kb, contrib_courses_kb, contrib_proposals_list_kb,
     contrib_proposal_view_kb, report_type_kb, back_main_kb,
+    favorites_subjects_kb,
 )
 from utils import subject_name
 from data.mock_data import SUBJECTS, COURSES
@@ -42,6 +43,21 @@ REPORT_LABELS = {
     "other":   "سبب آخر",
 }
 
+SUBJECT_EMOJI = {
+    "fiqh":    "📗",
+    "sira":    "🌙",
+    "nahw":    "✍️",
+    "tajweed": "🎵",
+    "aqeeda":  "☀️",
+}
+SUBJECT_SHORT = {
+    "fiqh":    "الفقه",
+    "sira":    "السيرة",
+    "nahw":    "النحو",
+    "tajweed": "التجويد",
+    "aqeeda":  "العقيدة",
+}
+
 # ── Entry ─────────────────────────────────────────────────────────────────────
 
 @router.callback_query(F.data == "contrib_menu")
@@ -57,7 +73,7 @@ async def contrib_menu(callback: CallbackQuery, state: FSMContext):
     )
 
 
-# ── مساهماتي ──────────────────────────────────────────────────────────────────
+# ── مساهماتي — grouped by subject ────────────────────────────────────────────
 
 @router.callback_query(F.data == "contrib_mine")
 async def contrib_mine(callback: CallbackQuery, state: FSMContext):
@@ -74,11 +90,52 @@ async def contrib_mine(callback: CallbackQuery, state: FSMContext):
         )
         return
 
+    # Group by subject to show subject picker first
+    subjects_with_counts: dict = {}
+    for p in proposals:
+        subj = p["subject"]
+        subjects_with_counts[subj] = subjects_with_counts.get(subj, 0) + 1
+
+    from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+    keys = [s for s in SUBJECTS.keys() if s in subjects_with_counts]
+    rows = []
+    for i in range(0, len(keys), 2):
+        row = []
+        for key in keys[i:i + 2]:
+            count = subjects_with_counts[key]
+            emoji = SUBJECT_EMOJI.get(key, "📚")
+            name  = SUBJECT_SHORT.get(key, key)
+            row.append(InlineKeyboardButton(
+                text=f"{emoji} {name} ({count})",
+                callback_data=f"contrib_mine_subj_{key}"
+            ))
+        rows.append(row)
+    rows.append([InlineKeyboardButton(text="🏠 القائمة الرئيسية", callback_data="back_main")])
+    kb = InlineKeyboardMarkup(inline_keyboard=rows)
+
     await callback.message.edit_text(
         f"📋 مساهماتي ({len(proposals)} سؤال)\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "اختر المادة لعرض اقتراحاتك فيها:",
+        reply_markup=kb
+    )
+
+
+@router.callback_query(F.data.startswith("contrib_mine_subj_"))
+async def contrib_mine_by_subject(callback: CallbackQuery):
+    subject   = callback.data.replace("contrib_mine_subj_", "")
+    proposals = await get_user_proposals(callback.from_user.id)
+    filtered  = [p for p in proposals if p["subject"] == subject]
+
+    if not filtered:
+        await callback.answer("لا توجد مساهمات في هذه المادة.")
+        return
+
+    await callback.message.edit_text(
+        f"📋 مساهماتي في {subject_name(subject)} ({len(filtered)} سؤال)\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
         "اضغط على أي سؤال لرؤية تفاصيله وحالته:",
-        reply_markup=my_proposals_list_kb(proposals)
+        reply_markup=my_proposals_list_kb(filtered)
     )
 
 
@@ -111,7 +168,6 @@ async def contrib_mine_detail(callback: CallbackQuery):
         f"✅ الإجابة: {p['correct_answer']}\n"
     )
 
-    # Show modified version if admin edited it
     if status == "accepted_modified":
         mod_q = p["modified_question"] or ""
         mod_a = p["modified_choice_a"] or ""
@@ -129,19 +185,16 @@ async def contrib_mine_detail(callback: CallbackQuery):
             if mod_d: text += f"D. {mod_d}\n"
             if mod_correct: text += f"✅ الإجابة: {mod_correct}\n"
 
-    # Show admin feedback
     feedback = p["admin_feedback"] or ""
     if feedback:
         text += f"━━━━━━━━━━━━━━━━━━━━━━\n"
         text += f"💬 <b>ملاحظة الإدارة:</b>\n{feedback}\n"
 
-    # Show rejection reason
     rejection = p["rejection_reason"] or ""
     if status == "rejected" and rejection:
         text += f"━━━━━━━━━━━━━━━━━━━━━━\n"
         text += f"📝 <b>سبب الرفض:</b>\n{rejection}\n"
 
-    # Star
     if p["is_starred"]:
         text += "━━━━━━━━━━━━━━━━━━━━━━\n"
         text += "⭐ <b>ممتاز جداً!</b> — ميّزت الإدارة هذا السؤال\n"
@@ -185,7 +238,6 @@ async def contrib_browse_subject(callback: CallbackQuery):
         await callback.answer("لا توجد مساهمات مقبولة لهذه المادة بعد.")
         return
 
-    # Build courses list with counts (only those that have proposals)
     courses_with_counts = []
     courses_in_subject = [c for c in COURSES if c["subject"] == subject]
     for c in courses_in_subject:
@@ -204,7 +256,6 @@ async def contrib_browse_subject(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("contrib_bc_"))
 async def contrib_browse_course(callback: CallbackQuery):
-    # contrib_bc_{subject}_{cn}
     parts = callback.data.replace("contrib_bc_", "").rsplit("_", 1)
     subject = parts[0]
     cn = int(parts[1])
@@ -240,7 +291,6 @@ async def contrib_view_proposal(callback: CallbackQuery):
     course_info = next((c for c in COURSES if c["course_number"] == cn), None)
     course_name = course_info["name"] if course_info else ""
 
-    # Use modified content if available
     q_text   = p["modified_question"] or p["question"]
     choice_a = p["modified_choice_a"] or p["choice_a"]
     choice_b = p["modified_choice_b"] or p["choice_b"]
@@ -280,10 +330,8 @@ async def contrib_view_proposal(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("report_s_"))
 async def report_start(callback: CallbackQuery):
-    # report_s_o_{id} = official question
-    # report_s_p_{id} = proposal
     parts = callback.data.replace("report_s_", "").split("_", 1)
-    target = parts[0]   # "o" or "p"
+    target = parts[0]
     q_id   = int(parts[1])
 
     target_label = "سؤال رسمي" if target == "o" else "مساهمة طالب"
@@ -297,13 +345,12 @@ async def report_start(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("report_t_"))
 async def report_type_selected(callback: CallbackQuery):
-    # report_t_{type}_{target}_{id}
     parts = callback.data.replace("report_t_", "").split("_", 2)
     if len(parts) < 3:
         await callback.answer("خطأ في البيانات.")
         return
-    rtype  = parts[0]   # err/wrong/dup/unclear/other
-    target = parts[1]   # o/p
+    rtype  = parts[0]
+    target = parts[1]
     q_id   = int(parts[2])
 
     await save_report(
@@ -318,17 +365,8 @@ async def report_type_selected(callback: CallbackQuery):
 
     label = REPORT_LABELS.get(rtype, rtype)
     await callback.answer(f"✅ تم إرسال الإبلاغ: {label}", show_alert=True)
-
-    # Return to previous context
-    if target == "p":
-        await callback.message.edit_text(
-            "✅ شكراً على إبلاغك!\n"
-            "سيراجع الفريق المشكلة المُبلَّغ عنها في أقرب وقت.",
-            reply_markup=back_main_kb()
-        )
-    else:
-        await callback.message.edit_text(
-            "✅ شكراً على إبلاغك!\n"
-            "سيراجع الفريق المشكلة المُبلَّغ عنها في أقرب وقت.",
-            reply_markup=back_main_kb()
-        )
+    await callback.message.edit_text(
+        "✅ شكراً على إبلاغك!\n"
+        "سيراجع الفريق المشكلة المُبلَّغ عنها في أقرب وقت.",
+        reply_markup=back_main_kb()
+    )
