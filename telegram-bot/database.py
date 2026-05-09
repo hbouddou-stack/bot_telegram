@@ -149,6 +149,12 @@ async def init_db():
                 added_at     TEXT DEFAULT (datetime('now'))
             )
         """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS hidden_sessions (
+                course_number INTEGER PRIMARY KEY,
+                hidden_at     TEXT DEFAULT (datetime('now'))
+            )
+        """)
         # Migration: add any missing columns to questions_proposees
         _new_columns = [
             ("username", "TEXT DEFAULT ''"),
@@ -697,3 +703,58 @@ async def update_admin_role(telegram_id: int, new_role: str):
             "UPDATE admins SET role = ? WHERE telegram_id = ?", (new_role, telegram_id)
         )
         await db.commit()
+
+
+# ── ACCEPTED PROPOSALS (for merged question pool) ──────────────────────────────
+
+async def get_accepted_proposals() -> list:
+    """Return all validated proposals to include in the merged question pool."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("""
+            SELECT * FROM questions_proposees
+            WHERE status IN ('accepted', 'accepted_modified')
+              AND course_number > 0
+            ORDER BY is_starred DESC, created_at DESC
+        """) as cursor:
+            return await cursor.fetchall()
+
+
+# ── SESSION VISIBILITY (hidden courses) ────────────────────────────────────────
+
+async def get_hidden_courses() -> list:
+    """Return list of hidden course numbers."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute("SELECT course_number FROM hidden_sessions") as cursor:
+            rows = await cursor.fetchall()
+            return [r[0] for r in rows]
+
+
+async def set_course_visibility(course_number: int, is_hidden: bool):
+    """Toggle a course's visibility in the DB."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        if is_hidden:
+            await db.execute(
+                "INSERT OR IGNORE INTO hidden_sessions (course_number) VALUES (?)",
+                (course_number,)
+            )
+        else:
+            await db.execute(
+                "DELETE FROM hidden_sessions WHERE course_number = ?",
+                (course_number,)
+            )
+        await db.commit()
+
+
+# ── MODERATION LOGS (display) ──────────────────────────────────────────────────
+
+async def get_moderation_logs(limit: int = 25) -> list:
+    """Return recent moderation log entries."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("""
+            SELECT * FROM moderation_logs
+            ORDER BY created_at DESC
+            LIMIT ?
+        """, (limit,)) as cursor:
+            return await cursor.fetchall()

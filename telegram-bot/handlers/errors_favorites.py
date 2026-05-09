@@ -1,18 +1,21 @@
 from aiogram import Router, F
 from aiogram.filters import Command
-from aiogram.types import Message, CallbackQuery
+from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 from database import (
     get_user_errors, get_user_favorites, add_favorite,
     remove_favorite, get_exam_history
 )
 from keyboards import back_main_kb, favorites_list_kb, favorites_subjects_kb, main_menu_kb, end_exam_kb
-from utils import get_question_by_id, subject_name, format_date
-from data.mock_data import QUESTIONS_OFFICIELLES
+from utils import subject_name, format_date
+from question_pool import get_merged_pool, SOURCE_BADGE, SOURCE_LABEL
 
 router = Router()
 
-# Carte id→question pour accès rapide
-_Q_MAP = {q["id"]: q for q in QUESTIONS_OFFICIELLES}
+
+async def _build_q_map() -> dict:
+    """Build an id→question dict from the full merged pool (official + proposals)."""
+    pool = await get_merged_pool()
+    return {q["id"]: q for q in pool}
 
 
 # ── Erreurs ───────────────────────────────────────────────────────────────────
@@ -28,11 +31,14 @@ async def menu_errors(callback: CallbackQuery):
         )
         return
 
-    text = f"❌ أخطاؤك المسجلة ({len(error_ids)} سؤال)\n━━━━━━━━━━━━━━━━━━━━━━\n"
+    q_map = await _build_q_map()
+    text  = f"❌ أخطاؤك المسجلة ({len(error_ids)} سؤال)\n━━━━━━━━━━━━━━━━━━━━━━\n"
     shown = 0
-    for q in QUESTIONS_OFFICIELLES:
-        if q["id"] in error_ids and shown < 8:
-            text += f"\n🔴 {q['question']}\n   📚 {subject_name(q['subject'])}\n"
+    for qid in error_ids:
+        q = q_map.get(qid)
+        if q and shown < 8:
+            badge = SOURCE_BADGE.get(q.get("source", "official"), "🏛️")
+            text += f"\n🔴 {badge} {q['question']}\n   📚 {subject_name(q['subject'])}\n"
             shown += 1
 
     if len(error_ids) > 8:
@@ -64,10 +70,10 @@ async def menu_favorites(callback: CallbackQuery):
         )
         return
 
-    # تجميع حسب المادة
+    q_map = await _build_q_map()
     subjects_with_counts: dict = {}
     for qid in fav_ids:
-        q = _Q_MAP.get(qid)
+        q = q_map.get(qid)
         if q:
             subj = q["subject"]
             subjects_with_counts[subj] = subjects_with_counts.get(subj, 0) + 1
@@ -89,9 +95,12 @@ async def menu_favorites(callback: CallbackQuery):
 async def favorites_by_subject(callback: CallbackQuery):
     subject = callback.data.replace("fav_subj_", "")
     fav_ids = await get_user_favorites(callback.from_user.id)
+    q_map   = await _build_q_map()
 
-    # فلترة الأسئلة حسب المادة
-    questions = [_Q_MAP[qid] for qid in fav_ids if qid in _Q_MAP and _Q_MAP[qid]["subject"] == subject]
+    questions = [
+        q_map[qid] for qid in fav_ids
+        if qid in q_map and q_map[qid]["subject"] == subject
+    ]
 
     if not questions:
         await callback.message.edit_text(
@@ -111,17 +120,22 @@ async def favorites_by_subject(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("fav_view_"))
 async def view_favorite(callback: CallbackQuery):
-    qid = int(callback.data.replace("fav_view_", ""))
-    q   = get_question_by_id(qid)
+    qid   = int(callback.data.replace("fav_view_", ""))
+    q_map = await _build_q_map()
+    q     = q_map.get(qid)
     if not q:
         await callback.answer("السؤال غير موجود.")
         return
 
+    source      = q.get("source", "official")
+    badge       = SOURCE_BADGE.get(source, "🏛️")
+    source_line = f"{badge} {SOURCE_LABEL.get(source, '')}\n"
     choices_text = "\n".join([f"  {k}. {v}" for k, v in q["choices"].items()])
     cn_info      = f"📖 الدرس {q['course_number']}\n" if "course_number" in q else ""
     text = (
         f"⭐ سؤال مفضل\n"
         f"━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"{source_line}"
         f"{cn_info}"
         f"📚 {subject_name(q['subject'])}\n\n"
         f"❓ {q['question']}\n\n"
@@ -129,12 +143,11 @@ async def view_favorite(callback: CallbackQuery):
         f"✅ الإجابة الصحيحة: {q['correct']}. {q['choices'][q['correct']]}\n"
         f"💡 {q.get('explanation', '')}"
     )
-    from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🗑️ حذف من المفضلة", callback_data=f"fav_del_{qid}")],
         [
-            InlineKeyboardButton(text="رجوع ▶️",          callback_data=f"fav_subj_{q['subject']}"),
-            InlineKeyboardButton(text="🏠 الرئيسية",      callback_data="back_main"),
+            InlineKeyboardButton(text="رجوع ▶️",      callback_data=f"fav_subj_{q['subject']}"),
+            InlineKeyboardButton(text="🏠 الرئيسية",   callback_data="back_main"),
         ],
     ])
     await callback.message.edit_text(text, reply_markup=kb)
@@ -144,8 +157,9 @@ async def view_favorite(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("fav_add_"))
 async def add_to_favorites(callback: CallbackQuery):
-    qid = int(callback.data.replace("fav_add_", ""))
-    q   = get_question_by_id(qid)
+    qid   = int(callback.data.replace("fav_add_", ""))
+    q_map = await _build_q_map()
+    q     = q_map.get(qid)
     if not q:
         await callback.answer("السؤال غير موجود.")
         return
@@ -164,7 +178,6 @@ async def delete_favorite(callback: CallbackQuery):
     await remove_favorite(callback.from_user.id, qid)
     await callback.answer("🗑️ تم الحذف من المفضلة.")
 
-    # العودة إلى اختيار المادة
     fav_ids = await get_user_favorites(callback.from_user.id)
     if not fav_ids:
         await callback.message.edit_text(
@@ -173,9 +186,10 @@ async def delete_favorite(callback: CallbackQuery):
         )
         return
 
+    q_map = await _build_q_map()
     subjects_with_counts: dict = {}
     for fid in fav_ids:
-        q = _Q_MAP.get(fid)
+        q = q_map.get(fid)
         if q:
             subj = q["subject"]
             subjects_with_counts[subj] = subjects_with_counts.get(subj, 0) + 1

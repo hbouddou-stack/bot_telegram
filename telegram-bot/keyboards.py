@@ -1,6 +1,7 @@
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from data.mock_data import SUBJECTS, COURSES_BY_SUBJECT
 from utils import course_question_count
+import session_state
 
 SUBJECT_EMOJI = {
     "fiqh":    "📗",
@@ -115,9 +116,12 @@ def exam_topic_mode_kb(subject: str):
 
 
 def topic_multi_select_kb(subject: str, selected: set, courses: list):
+    hidden = session_state.get_hidden()
     rows = []
     for c in courses:
-        cn    = c["course_number"]
+        cn = c["course_number"]
+        if cn in hidden:
+            continue
         mark  = "✅" if cn in selected else "⬜"
         count = course_question_count(cn)
         label = f"{mark} {c['name']}  ({count}✦)"
@@ -134,7 +138,8 @@ def topic_multi_select_kb(subject: str, selected: set, courses: list):
 # ── شبكة أرقام الدروس ────────────────────────────────────────────────────────
 
 def course_number_grid_kb(subject: str):
-    numbers = list(range(1, 16))
+    hidden  = session_state.get_hidden()
+    numbers = [n for n in range(1, 16) if n not in hidden]
     rows = _number_grid(numbers, "egridcn", cols=5)
     rows.append([InlineKeyboardButton(text="رجوع ▶️", callback_data=f"enav_number_{subject}")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -154,12 +159,16 @@ def exam_scope_kb(subject: str):
 # ── قائمة الدروس ─────────────────────────────────────────────────────────────
 
 def courses_kb(subject: str, prefix: str = "ecourse", back_cb: str = None):
+    hidden  = session_state.get_hidden()
     courses = COURSES_BY_SUBJECT.get(subject, [])
     rows = []
     for c in courses:
-        count = course_question_count(c["course_number"])
-        label = f"درس {c['course_number']} — {c['name']}  ({count}✦)"
-        rows.append([InlineKeyboardButton(text=label, callback_data=f"{prefix}_{c['course_number']}")])
+        cn = c["course_number"]
+        if cn in hidden:
+            continue
+        count = course_question_count(cn)
+        label = f"درس {cn} — {c['name']}  ({count}✦)"
+        rows.append([InlineKeyboardButton(text=label, callback_data=f"{prefix}_{cn}")])
     back = back_cb or f"exam_subj_{subject}"
     rows.append([InlineKeyboardButton(text="رجوع ▶️", callback_data=back)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -168,8 +177,9 @@ def courses_kb(subject: str, prefix: str = "ecourse", back_cb: str = None):
 # ── نطاق الدروس ──────────────────────────────────────────────────────────────
 
 def courses_range_from_kb(subject: str, back_cb: str = None):
+    hidden  = session_state.get_hidden()
     courses = COURSES_BY_SUBJECT.get(subject, [])
-    numbers = [c["course_number"] for c in courses]
+    numbers = [c["course_number"] for c in courses if c["course_number"] not in hidden]
     rows = _number_grid(numbers, f"erange_from_{subject}")
     back = back_cb or f"exam_subj_{subject}"
     rows.append([InlineKeyboardButton(text="رجوع ▶️", callback_data=back)])
@@ -181,7 +191,7 @@ def courses_range_to_kb(subject: str, from_cn: int):
     rows = []
     row  = []
     for c in courses:
-        n     = c["course_number"]
+        n = c["course_number"]
         if n >= from_cn:
             label = f"✅ {n}" if n == from_cn else str(n)
             row.append(InlineKeyboardButton(
@@ -469,6 +479,10 @@ def admin_menu_kb(role: str = "moderator"):
                 InlineKeyboardButton(text="📢 بث رسالة",       callback_data="admin_broadcast"),
             ],
             [
+                InlineKeyboardButton(text="⚙️ إدارة الجلسات",  callback_data="admin_sessions"),
+                InlineKeyboardButton(text="📋 سجل الإجراءات",  callback_data="admin_logs"),
+            ],
+            [
                 InlineKeyboardButton(text="👑 إدارة المشرفين", callback_data="admin_manage"),
             ],
         ]
@@ -509,18 +523,22 @@ def broadcast_confirm_kb():
     ])
 
 
-def admin_proposal_action_kb(proposal_id: int, is_starred: bool = False,
-                             idx: int = 0, total: int = 1):
-    """Admin action keyboard for pending proposals with navigation."""
-    star_text = "⭐ إلغاء التمييز" if is_starred else "⭐ تمييز وقبول"
+def admin_proposal_action_kb(proposal_id: int, idx: int = 0, total: int = 1):
+    """Admin action keyboard for pending proposals — two accept choices + reject + edit."""
     rows = [
         [
-            InlineKeyboardButton(text="✅ قبول",          callback_data=f"prop_accept_{proposal_id}"),
-            InlineKeyboardButton(text="❌ رفض مع سبب",    callback_data=f"prop_reject_{proposal_id}"),
+            InlineKeyboardButton(
+                text="👨‍🎓 قبول عادي",
+                callback_data=f"prop_accept_normal_{proposal_id}"
+            ),
+            InlineKeyboardButton(
+                text="⭐ قبول مميز",
+                callback_data=f"prop_accept_star_{proposal_id}"
+            ),
         ],
         [
-            InlineKeyboardButton(text=star_text,          callback_data=f"prop_star_{proposal_id}"),
-            InlineKeyboardButton(text="✏️ تعديل وقبول",   callback_data=f"prop_edit_{proposal_id}"),
+            InlineKeyboardButton(text="❌ رفض مع سبب",  callback_data=f"prop_reject_{proposal_id}"),
+            InlineKeyboardButton(text="✏️ تعديل وقبول", callback_data=f"prop_edit_{proposal_id}"),
         ],
     ]
     nav = []
@@ -560,17 +578,43 @@ def admin_reports_list_kb(reports: list):
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def admin_sessions_kb(hidden_set: frozenset):
+    """Show all courses grouped by subject with toggle-visibility buttons."""
+    from data.mock_data import COURSES, SUBJECTS as _SUBJECTS
+    rows = []
+    for subject, subj_label in _SUBJECTS.items():
+        subject_courses = [c for c in COURSES if c.get("subject") == subject]
+        if not subject_courses:
+            continue
+        for c in subject_courses:
+            cn   = c["course_number"]
+            icon = "🚫" if cn in hidden_set else "👁️"
+            name = c["name"][:24] + ("…" if len(c["name"]) > 24 else "")
+            rows.append([InlineKeyboardButton(
+                text=f"{icon} {cn}. {name}",
+                callback_data=f"admin_sess_toggle_{cn}"
+            )])
+    rows.append([InlineKeyboardButton(text="رجوع ▶️", callback_data="admin_panel")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
 # ── المفضلة — اختيار المادة أولاً ────────────────────────────────────────────
 
 def favorites_subjects_kb(subjects_with_counts: dict):
+    """Compact 2-per-row subject picker for favorites."""
+    keys = [s for s in SUBJECT_EMOJI if s in subjects_with_counts]
     rows = []
-    for subj, count in subjects_with_counts.items():
-        emoji = SUBJECT_EMOJI.get(subj, "📚")
-        name  = SUBJECT_SHORT.get(subj, subj)
-        rows.append([InlineKeyboardButton(
-            text=f"{emoji} {name}  ({count} سؤال)",
-            callback_data=f"fav_subj_{subj}"
-        )])
+    for i in range(0, len(keys), 2):
+        row = []
+        for key in keys[i:i + 2]:
+            count = subjects_with_counts[key]
+            emoji = SUBJECT_EMOJI.get(key, "📚")
+            name  = SUBJECT_SHORT.get(key, key)
+            row.append(InlineKeyboardButton(
+                text=f"{emoji} {name} ({count})",
+                callback_data=f"fav_subj_{key}"
+            ))
+        rows.append(row)
     rows.append([InlineKeyboardButton(text="🏠 القائمة الرئيسية", callback_data="back_main")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -661,18 +705,20 @@ def my_proposal_detail_kb(proposal_id: int):
 
 
 def contrib_subjects_kb(summary: dict):
-    """Show subjects that have accepted proposals."""
+    """Compact 2-per-row subject picker for accepted contributions."""
+    keys = [s for s in SUBJECTS.keys() if s in summary]
     rows = []
-    for subj in SUBJECTS.keys():
-        if subj not in summary:
-            continue
-        total = sum(summary[subj].values())
-        emoji = SUBJECT_EMOJI.get(subj, "📚")
-        name  = SUBJECT_SHORT.get(subj, subj)
-        rows.append([InlineKeyboardButton(
-            text=f"{emoji} {name}  ({total} مساهمة)",
-            callback_data=f"contrib_bs_{subj}"
-        )])
+    for i in range(0, len(keys), 2):
+        row = []
+        for key in keys[i:i + 2]:
+            total = sum(summary[key].values())
+            emoji = SUBJECT_EMOJI.get(key, "📚")
+            name  = SUBJECT_SHORT.get(key, key)
+            row.append(InlineKeyboardButton(
+                text=f"{emoji} {name} ({total})",
+                callback_data=f"contrib_bs_{key}"
+            ))
+        rows.append(row)
     rows.append([InlineKeyboardButton(text="رجوع ▶️", callback_data="contrib_menu")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 

@@ -9,6 +9,7 @@ from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
 
 from database import init_db
+import session_state
 from handlers import start, exam, stats, errors_favorites, propose, admin, feedback, contributions
 
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
@@ -56,6 +57,8 @@ async def main():
     logger.info("Initializing database...")
     await init_db()
     logger.info("Database ready.")
+    await session_state.load_from_db()
+    logger.info("Session state loaded.")
 
     backoff = 5
     max_backoff = 120

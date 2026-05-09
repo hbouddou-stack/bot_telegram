@@ -9,6 +9,7 @@ from aiogram.types import (
 )
 
 import auth
+import session_state
 from database import (
     get_global_admin_stats, get_stats_by_gender, get_top_error_questions,
     get_all_users, get_all_proposals_admin,
@@ -18,11 +19,12 @@ from database import (
     get_leaderboard, get_pending_reports, update_report_status,
     get_reports_count, log_moderation_action,
     get_all_admins, get_admin_by_id, add_admin, remove_admin, update_admin_role,
+    set_course_visibility, get_moderation_logs,
 )
 from keyboards import (
     admin_menu_kb, admin_manage_kb, back_main_kb,
     admin_proposal_action_kb, admin_proposal_view_kb,
-    broadcast_confirm_kb, admin_reports_list_kb,
+    broadcast_confirm_kb, admin_reports_list_kb, admin_sessions_kb,
 )
 from utils import subject_name, score_percentage
 from data.mock_data import QUESTIONS_OFFICIELLES
@@ -78,10 +80,12 @@ async def cmd_admin(message: Message, state: FSMContext):
         return
     await state.clear()
     extra = "\n✅ تم تسجيلك تلقائياً كمدير عام!" if bootstrapped else ""
+    label = auth.ROLE_LABEL.get(role, role)
     await message.answer(
-        f"🧑‍🏫 لوحة الإدارة — أكاديمية الإمام الباجي\n"
-        f"مرحباً {message.from_user.first_name} — {auth.ROLE_LABEL.get(role, role)}{extra}\n\n"
-        "اختر ما تريد:",
+        f"👑 لوحة الإدارة\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"مرحباً! دورك: <b>{label}</b>{extra}\n\n"
+        "اختر إجراءً:",
         reply_markup=admin_menu_kb(role)
     )
 
@@ -93,10 +97,12 @@ async def admin_panel(callback: CallbackQuery, state: FSMContext):
         await callback.answer("⛔ ليس لديك صلاحية.")
         return
     await state.clear()
+    label = auth.ROLE_LABEL.get(role, role)
     await callback.message.edit_text(
-        f"🧑‍🏫 لوحة الإدارة — أكاديمية الإمام الباجي\n"
-        f"{auth.ROLE_LABEL.get(role, role)}\n\n"
-        "اختر ما تريد:",
+        f"👑 لوحة الإدارة\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"دورك: <b>{label}</b>\n\n"
+        "اختر إجراءً:",
         reply_markup=admin_menu_kb(role)
     )
 
@@ -108,24 +114,19 @@ async def admin_stats(callback: CallbackQuery):
     if not await auth.is_super(callback.from_user.id):
         await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
         return
-    stats         = await get_global_admin_stats()
-    total_users   = stats["total_users"] or 0
-    total_exams   = stats["total_exams"] or 0
-    total_correct = stats["total_correct"] or 0
-    total_wrong   = stats["total_wrong"] or 0
-    male          = stats["male_count"] or 0
-    female        = stats["female_count"] or 0
-    success       = score_percentage(total_correct, total_correct + total_wrong)
+    stats = await get_global_admin_stats()
+    if not stats:
+        await callback.message.edit_text("لا توجد إحصائيات بعد.", reply_markup=back_main_kb())
+        return
+    s = stats[0]
     text = (
-        "📈 الإحصائيات العامة للأكاديمية\n"
+        "📈 الإحصائيات العامة\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"👥 إجمالي الطلاب: {total_users}\n"
-        f"👦 ذكور: {male} | 👧 إناث: {female}\n"
-        f"📝 إجمالي الاختبارات: {total_exams}\n"
-        f"✅ إجابات صحيحة: {total_correct}\n"
-        f"❌ إجابات خاطئة: {total_wrong}\n"
-        f"📊 نسبة النجاح العامة: {success}%\n"
-        f"📚 عدد الأسئلة: {len(QUESTIONS_OFFICIELLES)}\n"
+        f"👥 إجمالي الطلاب: {s['total_users']}\n"
+        f"📝 إجمالي الاختبارات: {s['total_exams']}\n"
+        f"✅ إجمالي الإجابات الصحيحة: {s['total_correct']}\n"
+        f"❌ إجمالي الإجابات الخاطئة: {s['total_wrong']}\n"
+        f"📊 معدل النجاح الإجمالي: {s['avg_score']:.1f}%\n"
     )
     await callback.message.edit_text(text, reply_markup=back_main_kb())
 
@@ -136,38 +137,15 @@ async def admin_gender_stats(callback: CallbackQuery):
         await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
         return
     rows = await get_stats_by_gender()
-    text = "👥 الإحصائيات حسب الجنس\n━━━━━━━━━━━━━━━━━━━━━━\n"
-    if not rows:
-        text += "لا توجد بيانات كافية."
-    else:
-        for row in rows:
-            label = "👦 ذكور" if row["gender"] == "male" else "👧 إناث"
-            avg   = round(row["avg_success"] or 0, 1)
-            text += (
-                f"\n{label}\n"
-                f"  👤 عدد: {row['count']}\n"
-                f"  ✅ إجابات صحيحة: {row['total_correct'] or 0}\n"
-                f"  📊 متوسط النجاح: {avg}%\n"
-            )
-    await callback.message.edit_text(text, reply_markup=back_main_kb())
-
-
-@router.callback_query(F.data == "admin_top_errors")
-async def admin_top_errors(callback: CallbackQuery):
-    if not await auth.is_super(callback.from_user.id):
-        await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
-        return
-    rows  = await get_top_error_questions()
-    if not rows:
-        await callback.message.edit_text("❌ لا توجد أخطاء مسجلة.", reply_markup=back_main_kb())
-        return
-    text  = "❌ أكثر الأسئلة خطأً\n━━━━━━━━━━━━━━━━━━━━━━\n"
-    q_map = {q["id"]: q for q in QUESTIONS_OFFICIELLES}
-    for i, row in enumerate(rows, 1):
-        qid    = row["question_id"]
-        q      = q_map.get(qid)
-        q_text = q["question"] if q else f"سؤال #{qid}"
-        text  += f"\n{i}. {q_text}\n   ❌ {row['error_count']} خطأ | 📚 {subject_name(row['subject'])}\n"
+    text = "👥 إحصائيات حسب الجنس\n━━━━━━━━━━━━━━━━━━━━━━\n"
+    for r in rows:
+        gender = "👦 ذكور" if r["gender"] == "male" else "👧 إناث" if r["gender"] == "female" else "❓ غير محدد"
+        text += (
+            f"\n{gender}:\n"
+            f"  عدد الطلاب: {r['count']}\n"
+            f"  اختبارات: {r['total_exams']}\n"
+            f"  معدل النجاح: {r['avg_score']:.1f}%\n"
+        )
     await callback.message.edit_text(text, reply_markup=back_main_kb())
 
 
@@ -176,19 +154,28 @@ async def admin_hard_subjects(callback: CallbackQuery):
     if not await auth.is_super(callback.from_user.id):
         await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
         return
-    rows           = await get_top_error_questions()
-    subject_errors: dict = {}
-    for row in rows:
-        s = row["subject"]
-        subject_errors[s] = subject_errors.get(s, 0) + row["error_count"]
-    text = "📚 المواد الأصعب\n━━━━━━━━━━━━━━━━━━━━━━\n"
-    if not subject_errors:
+    rows = await get_top_error_questions(limit=10)
+    text = "📚 الأسئلة الأكثر خطأً (أصعب الأسئلة)\n━━━━━━━━━━━━━━━━━━━━━━\n"
+    if not rows:
         text += "لا توجد بيانات بعد."
     else:
-        for i, (subj, count) in enumerate(
-            sorted(subject_errors.items(), key=lambda x: x[1], reverse=True), 1
-        ):
-            text += f"{i}. {subject_name(subj)}: {count} خطأ\n"
+        for i, r in enumerate(rows, 1):
+            text += f"\n{i}. سؤال #{r['question_id']} — {r['error_count']} خطأ\n"
+    await callback.message.edit_text(text, reply_markup=back_main_kb())
+
+
+@router.callback_query(F.data == "admin_top_errors")
+async def admin_top_errors(callback: CallbackQuery):
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
+        return
+    rows = await get_top_error_questions(limit=15)
+    text = "❌ أكثر الأسئلة التي يُخطئ فيها الطلاب\n━━━━━━━━━━━━━━━━━━━━━━\n"
+    if not rows:
+        text += "لا توجد بيانات بعد."
+    else:
+        for i, r in enumerate(rows, 1):
+            text += f"\n{i}. #{r['question_id']} — {r['error_count']} مرة خطأ\n"
     await callback.message.edit_text(text, reply_markup=back_main_kb())
 
 
@@ -361,7 +348,7 @@ async def _show_proposals(callback: CallbackQuery, state: FSMContext, offset: in
     )
 
     if status == "pending":
-        kb = admin_proposal_action_kb(p["id"], bool(p["is_starred"]), idx=offset, total=total)
+        kb = admin_proposal_action_kb(p["id"], idx=offset, total=total)
     else:
         kb = admin_proposal_view_kb(p["id"], idx=offset, total=total)
 
@@ -385,14 +372,14 @@ async def admin_proposals_nav(callback: CallbackQuery, state: FSMContext):
     await _show_proposals(callback, state, offset=offset)
 
 
-# ── Accept ────────────────────────────────────────────────────────────────────
+# ── Accept Normal (direct) ────────────────────────────────────────────────────
 
-@router.callback_query(F.data.startswith("prop_accept_"))
-async def accept_proposal(callback: CallbackQuery, state: FSMContext):
+@router.callback_query(F.data.startswith("prop_accept_normal_"))
+async def accept_proposal_normal(callback: CallbackQuery, state: FSMContext):
     if not await auth.is_any_admin(callback.from_user.id):
         await callback.answer("⛔ ليس لديك صلاحية.")
         return
-    prop_id = int(callback.data.replace("prop_accept_", ""))
+    prop_id = int(callback.data.replace("prop_accept_normal_", ""))
     p = await get_proposal_by_id(prop_id)
     if not p:
         await callback.answer("لم يعد هذا الاقتراح موجوداً.")
@@ -400,18 +387,71 @@ async def accept_proposal(callback: CallbackQuery, state: FSMContext):
     await update_proposal_full(prop_id, status="accepted")
     await log_moderation_action(
         callback.from_user.id, callback.from_user.username or "",
-        "accept", "proposal", prop_id, ""
+        "accept_normal", "proposal", prop_id, ""
     )
     await _notify_student(
         callback.bot, p["user_id"],
         "🎉 تهانينا!\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"تم قبول سؤالك المقترح في مادة <b>{subject_name(p['subject'])}</b>:\n\n"
+        f"تم قبول سؤالك المقترح 👨‍🎓 في مادة <b>{subject_name(p['subject'])}</b>:\n\n"
         f"❓ {p['question']}\n\n"
-        "شكراً على مساهمتك في إثراء بوت الأكاديمية! 🌟"
+        "سؤالك الآن جزء من بنك الأسئلة الرسمي! شكراً على مساهمتك 🌟"
     )
-    await callback.answer("✅ تم قبول الاقتراح وإخطار الطالب!")
+    await callback.answer("✅ تم قبول الاقتراح كمساهمة عادية!")
     await _show_proposals(callback, state, 0)
+
+
+# ── Accept Star (FSM for feedback message) ────────────────────────────────────
+
+@router.callback_query(F.data.startswith("prop_accept_star_"))
+async def accept_proposal_star_start(callback: CallbackQuery, state: FSMContext):
+    if not await auth.is_any_admin(callback.from_user.id):
+        await callback.answer("⛔ ليس لديك صلاحية.")
+        return
+    prop_id = int(callback.data.replace("prop_accept_star_", ""))
+    p = await get_proposal_by_id(prop_id)
+    if not p:
+        await callback.answer("الاقتراح غير موجود.")
+        return
+    await state.set_state(AdminProposalState.star_feedback)
+    await state.update_data(proposal_id=prop_id, user_id=p["user_id"],
+                            question=p["question"], subject=p["subject"])
+    await callback.message.edit_text(
+        f"⭐ قبول مميز — الاقتراح #{prop_id}\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "✏️ اكتب ملاحظتك التشجيعية للطالب:\n\n"
+        "مثال: «سؤال ممتاز يقيس الفهم العميق للمادة!»\n\n"
+        "أو أرسل /skip لقبول بدون ملاحظة."
+    )
+
+
+@router.message(AdminProposalState.star_feedback)
+async def accept_proposal_star_feedback(message: Message, state: FSMContext):
+    if not await auth.is_any_admin(message.from_user.id):
+        return
+    data     = await state.get_data()
+    prop_id  = data["proposal_id"]
+    feedback = "" if message.text.strip() == "/skip" else message.text.strip()
+    await update_proposal_full(prop_id, status="accepted", is_starred=1, admin_feedback=feedback)
+    await log_moderation_action(
+        message.from_user.id, message.from_user.username or "",
+        "accept_star", "proposal", prop_id, feedback
+    )
+    notify_text = (
+        "⭐ تهانينا! سؤالك نال تمييزاً خاصاً كمساهمة مميزة!\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"❓ {data['question']}\n\n"
+    )
+    if feedback:
+        notify_text += f"💬 <b>ملاحظة الإدارة:</b>\n{feedback}\n\n"
+    notify_text += "أنت نموذج يُحتذى به في المساهمة التعليمية! 🌟🌟"
+    await _notify_student(message.bot, data["user_id"], notify_text)
+    await state.clear()
+    role = await auth.get_role(message.from_user.id)
+    await message.answer(
+        f"⭐ تم قبول الاقتراح #{prop_id} كمساهمة مميزة وإخطار الطالب.",
+        reply_markup=admin_menu_kb(role)
+    )
 
 
 # ── Reject with Reason (FSM) ──────────────────────────────────────────────────
@@ -477,64 +517,6 @@ async def reject_proposal_reason(message: Message, state: FSMContext):
     await message.answer(
         f"✅ تم رفض الاقتراح #{prop_id}"
         + (" مع إرسال السبب للطالب." if reason else "."),
-        reply_markup=admin_menu_kb(role)
-    )
-
-
-# ── Star & Accept (FSM) ───────────────────────────────────────────────────────
-
-@router.callback_query(F.data.startswith("prop_star_"))
-async def star_proposal_start(callback: CallbackQuery, state: FSMContext):
-    if not await auth.is_any_admin(callback.from_user.id):
-        await callback.answer("⛔ ليس لديك صلاحية.")
-        return
-    prop_id = int(callback.data.replace("prop_star_", ""))
-    p = await get_proposal_by_id(prop_id)
-    if not p:
-        await callback.answer("الاقتراح غير موجود.")
-        return
-    if p["is_starred"]:
-        await update_proposal_full(prop_id, is_starred=0, admin_feedback="")
-        await callback.answer("⭐ تم إلغاء التمييز.")
-        await _show_proposals(callback, state, 0)
-        return
-    await state.set_state(AdminProposalState.star_feedback)
-    await state.update_data(proposal_id=prop_id, user_id=p["user_id"],
-                            question=p["question"], subject=p["subject"])
-    await callback.message.edit_text(
-        f"⭐ تمييز السؤال #{prop_id} كمساهمة ممتازة\n"
-        "━━━━━━━━━━━━━━━━━━━━━━\n"
-        "✏️ اكتب ملاحظتك التشجيعية للطالب:\n\n"
-        "مثال: «سؤال ممتاز يقيس الفهم العميق للمادة!»\n\n"
-        "أو أرسل /skip لقبول بدون ملاحظة."
-    )
-
-
-@router.message(AdminProposalState.star_feedback)
-async def star_proposal_feedback(message: Message, state: FSMContext):
-    if not await auth.is_any_admin(message.from_user.id):
-        return
-    data     = await state.get_data()
-    prop_id  = data["proposal_id"]
-    feedback = "" if message.text.strip() == "/skip" else message.text.strip()
-    await update_proposal_full(prop_id, status="accepted", is_starred=1, admin_feedback=feedback)
-    await log_moderation_action(
-        message.from_user.id, message.from_user.username or "",
-        "star_accept", "proposal", prop_id, feedback
-    )
-    notify_text = (
-        "⭐ تهانينا! سؤالك المقبول نال تمييزاً خاصاً!\n"
-        "━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"❓ {data['question']}\n\n"
-    )
-    if feedback:
-        notify_text += f"💬 <b>ملاحظة الإدارة:</b>\n{feedback}\n\n"
-    notify_text += "أنت نموذج يُحتذى به في المساهمة التعليمية! 🌟🌟"
-    await _notify_student(message.bot, data["user_id"], notify_text)
-    await state.clear()
-    role = await auth.get_role(message.from_user.id)
-    await message.answer(
-        f"⭐ تم تمييز وقبول الاقتراح #{prop_id} وإخطار الطالب.",
         reply_markup=admin_menu_kb(role)
     )
 
@@ -704,6 +686,89 @@ async def admin_report_done(callback: CallbackQuery):
     )
     await callback.answer("✅ تم وضع علامة «تمت المراجعة» على هذا الإبلاغ.")
     await admin_reports(callback)
+
+
+# ── Session Management (super only) ──────────────────────────────────────────
+
+@router.callback_query(F.data == "admin_sessions")
+async def admin_sessions(callback: CallbackQuery):
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
+        return
+    hidden = session_state.get_hidden()
+    visible_count = 20 - len(hidden)
+    await callback.message.edit_text(
+        "⚙️ إدارة الجلسات (الدروس)\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"👁️ مرئي: {visible_count} درس  |  🚫 مخفي: {len(hidden)} درس\n\n"
+        "اضغط على درس للتبديل بين الإظهار والإخفاء:",
+        reply_markup=admin_sessions_kb(hidden)
+    )
+
+
+@router.callback_query(F.data.startswith("admin_sess_toggle_"))
+async def admin_sess_toggle(callback: CallbackQuery):
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
+        return
+    cn         = int(callback.data.replace("admin_sess_toggle_", ""))
+    currently  = session_state.is_hidden(cn)
+    new_hidden = not currently
+    session_state.set_hidden(cn, new_hidden)
+    await set_course_visibility(cn, new_hidden)
+    action = "إخفاء" if new_hidden else "إظهار"
+    await log_moderation_action(
+        callback.from_user.id, callback.from_user.username or "",
+        action, "course", cn, f"course_number={cn}"
+    )
+    await callback.answer(
+        f"{'🚫 تم الإخفاء' if new_hidden else '👁️ تم الإظهار'} — الدرس {cn}"
+    )
+    hidden = session_state.get_hidden()
+    visible_count = 20 - len(hidden)
+    await callback.message.edit_text(
+        "⚙️ إدارة الجلسات (الدروس)\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"👁️ مرئي: {visible_count} درس  |  🚫 مخفي: {len(hidden)} درس\n\n"
+        "اضغط على درس للتبديل بين الإظهار والإخفاء:",
+        reply_markup=admin_sessions_kb(hidden)
+    )
+
+
+# ── Moderation Logs (super only) ─────────────────────────────────────────────
+
+@router.callback_query(F.data == "admin_logs")
+async def admin_logs(callback: CallbackQuery):
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
+        return
+    logs = await get_moderation_logs(limit=25)
+    ACTION_LABELS = {
+        "accept_normal":   "قبول عادي",
+        "accept_star":     "قبول مميز ⭐",
+        "accept_modified": "قبول مع تعديل",
+        "reject":          "رفض",
+        "review_report":   "مراجعة إبلاغ",
+        "add_admin":       "إضافة مشرف",
+        "remove_admin":    "حذف مشرف",
+        "إخفاء":           "إخفاء درس 🚫",
+        "إظهار":           "إظهار درس 👁️",
+        "star_accept":     "قبول مميز ⭐",
+        "accept":          "قبول",
+    }
+    text = "📋 سجل الإجراءات الأخيرة\n━━━━━━━━━━━━━━━━━━━━━━\n"
+    if not logs:
+        text += "لا توجد سجلات بعد."
+    else:
+        for lg in logs:
+            admin_name = f"@{lg['admin_username']}" if lg["admin_username"] else f"#{lg['admin_id']}"
+            action     = ACTION_LABELS.get(lg["action"], lg["action"])
+            date       = (lg["created_at"] or "")[:16].replace("T", " ")
+            details    = f" — {lg['details'][:40]}" if lg.get("details") else ""
+            text      += f"\n🔹 {admin_name} → {action}{details}\n   📅 {date}\n"
+    if len(text) > 4000:
+        text = text[:3990] + "\n..."
+    await callback.message.edit_text(text, reply_markup=back_main_kb())
 
 
 # ── Broadcast (super/backup only) ─────────────────────────────────────────────

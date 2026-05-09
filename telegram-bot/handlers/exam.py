@@ -13,11 +13,14 @@ from keyboards import (
     end_exam_with_review_kb, exam_review_nav_kb, main_menu_kb
 )
 from utils import (
-    get_questions_for_course, get_questions_for_course_range,
-    get_questions_for_subject, get_questions_by_ids, get_questions_for_courses,
     score_percentage, subject_name, course_label,
     parse_count, praise_message, wrong_message, get_course,
     get_courses_for_subject,
+)
+from question_pool import (
+    merged_for_course, merged_for_courses, merged_for_course_range,
+    merged_for_subject, merged_for_ids,
+    SOURCE_BADGE, SOURCE_LABEL,
 )
 from data.mock_data import SUBJECTS, COURSES_BY_SUBJECT
 
@@ -62,9 +65,8 @@ async def _chrono_auto_skip(user_id: int, bot, chat_id: int, message_id: int, se
 
     q = questions[idx]
     if q["id"] in session["answered"]:
-        return  # Déjà répondu par l'utilisateur
+        return
 
-    # Temps expiré — compter comme faux
     session["answered"].add(q["id"])
     session["answers"][q["id"]] = None
     session["wrong"] += 1
@@ -150,7 +152,7 @@ async def number_range(callback: CallbackQuery):
 @router.callback_query(F.data.startswith("egridcn_"))
 async def grid_course_selected(callback: CallbackQuery):
     course_number = int(callback.data.replace("egridcn_", ""))
-    questions = get_questions_for_course(course_number)
+    questions = await merged_for_course(course_number)
     if not questions:
         await callback.answer("لا توجد أسئلة لهذا الدرس حالياً.")
         return
@@ -228,9 +230,9 @@ async def confirm_multi(callback: CallbackQuery):
     if not selected:
         await callback.answer("اختر موضوعاً واحداً على الأقل!")
         return
-    cns      = sorted(selected)
-    context  = "msel_" + "+".join(str(cn) for cn in cns)
-    questions = get_questions_for_courses(cns)
+    cns       = sorted(selected)
+    context   = "msel_" + "+".join(str(cn) for cn in cns)
+    questions = await merged_for_courses(cns)
     topics_labels = [
         c["name"] for c in COURSES_BY_SUBJECT.get(subject, [])
         if c["course_number"] in selected
@@ -251,7 +253,7 @@ async def confirm_multi(callback: CallbackQuery):
 @router.callback_query(F.data.startswith("enav_s2_"))
 async def nav_full_subject(callback: CallbackQuery):
     subject   = callback.data.replace("enav_s2_", "")
-    questions = get_questions_for_subject(subject)
+    questions = await merged_for_subject(subject)
     if not questions:
         await callback.answer("لا توجد أسئلة لهذه المادة حالياً.")
         return
@@ -285,7 +287,7 @@ async def direct_subject_selected(callback: CallbackQuery):
     if subject not in SUBJECTS:
         await callback.answer("مادة غير صحيحة.")
         return
-    questions = get_questions_for_subject(subject)
+    questions = await merged_for_subject(subject)
     if not questions:
         await callback.answer("لا توجد أسئلة لهذه المادة حالياً.")
         return
@@ -341,7 +343,7 @@ async def scope_single(callback: CallbackQuery):
 @router.callback_query(F.data.startswith("ecourse_"))
 async def course_selected(callback: CallbackQuery):
     course_number = int(callback.data.replace("ecourse_", ""))
-    questions = get_questions_for_course(course_number)
+    questions = await merged_for_course(course_number)
     if not questions:
         await callback.answer("لا توجد أسئلة لهذا الدرس حالياً.")
         return
@@ -389,7 +391,7 @@ async def range_to_selected(callback: CallbackQuery):
     subject = parts[0]
     from_cn = int(parts[1])
     to_cn   = int(parts[2])
-    questions = get_questions_for_course_range(from_cn, to_cn)
+    questions = await merged_for_course_range(from_cn, to_cn)
     if not questions:
         await callback.answer("لا توجد أسئلة في هذا النطاق حالياً.")
         return
@@ -409,7 +411,7 @@ async def range_to_selected(callback: CallbackQuery):
 @router.callback_query(F.data.startswith("escope_all_"))
 async def scope_all(callback: CallbackQuery):
     subject   = callback.data.replace("escope_all_", "")
-    questions = get_questions_for_subject(subject)
+    questions = await merged_for_subject(subject)
     if not questions:
         await callback.answer("لا توجد أسئلة لهذه المادة حالياً.")
         return
@@ -445,7 +447,6 @@ async def exam_type_selected(callback: CallbackQuery):
     count_str = rest_parts[0]
     scope     = rest_parts[1] if len(rest_parts) > 1 else ""
 
-    # ── وضع الكرونو: اختر الوقت أولاً ────────────────────────────────────────
     if mode == "chrono":
         await callback.message.edit_text(
             "⏱️ الوضع الزمني\n"
@@ -489,7 +490,6 @@ async def exam_type_selected(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("echrono_t_"))
 async def chrono_time_selected(callback: CallbackQuery):
-    # echrono_t_{seconds}_{count}_{scope}
     data  = callback.data.replace("echrono_t_", "")
     parts = data.split("_", 2)
     if len(parts) < 3:
@@ -527,7 +527,7 @@ async def chrono_time_selected(callback: CallbackQuery):
     await _send_question(callback, user_id)
 
 
-# ── حل الأسئلة ───────────────────────────────────────────────────────────────
+# ── حل الأسئلة (مصدر الأسئلة المدمجة) ───────────────────────────────────────
 
 async def _resolve_questions(callback: CallbackQuery, mode: str, scope: str):
     if mode == "errors":
@@ -535,30 +535,40 @@ async def _resolve_questions(callback: CallbackQuery, mode: str, scope: str):
         if not error_ids:
             await callback.answer("لا توجد أخطاء مسجلة لمراجعتها!")
             return None
-        return get_questions_by_ids(error_ids)
+        return await merged_for_ids(error_ids)
 
     if scope.startswith("cn_"):
         cn = int(scope.replace("cn_", ""))
-        return get_questions_for_course(cn)
+        return await merged_for_course(cn)
 
     if scope.startswith("range_"):
         parts = scope.replace("range_", "").split("_")
-        return get_questions_for_course_range(int(parts[0]), int(parts[1]))
+        return await merged_for_course_range(int(parts[0]), int(parts[1]))
 
     if scope.startswith("subj_"):
         subject = scope.replace("subj_", "")
-        return get_questions_for_subject(subject)
+        return await merged_for_subject(subject)
 
     if scope.startswith("msel_"):
         cns_str = scope.replace("msel_", "")
         cns = [int(x) for x in cns_str.split("+") if x]
-        return get_questions_for_courses(cns)
+        return await merged_for_courses(cns)
 
     await callback.answer("نطاق غير صحيح.")
     return None
 
 
 # ── دورة الأسئلة ─────────────────────────────────────────────────────────────
+
+def _source_line(q: dict) -> str:
+    """Return a compact badge line for the question's source."""
+    source = q.get("source", "official")
+    badge  = SOURCE_BADGE.get(source, "🏛️")
+    label  = SOURCE_LABEL.get(source, "")
+    if source == "official":
+        return f"{badge}  "
+    return f"{badge} {label}  "
+
 
 async def _send_question(callback: CallbackQuery, user_id: int):
     session = exam_sessions.get(user_id)
@@ -579,9 +589,10 @@ async def _send_question(callback: CallbackQuery, user_id: int):
         is_answered   = q["id"] in session["answered"]
         chosen        = session["answers"].get(q["id"])
         answered_count = len(session["answered"])
+        src_line      = _source_line(q)
         note = f"✏️ إجابتك: {chosen} — يمكنك تغييرها\n" if is_answered else "👆 اختر إجابتك:\n"
         text = (
-            f"📝 الامتحان الرسمي\n"
+            f"📝 الامتحان الرسمي  |  {src_line}\n"
             f"━━━━━━━━━━━━━━━━━━━━━━\n"
             f"السؤال {idx + 1} من {total}  |  أجبت على: {answered_count}/{total}\n"
             f"{note}"
@@ -603,15 +614,15 @@ async def _send_question(callback: CallbackQuery, user_id: int):
         return
 
     q         = questions[idx]
+    src_line  = _source_line(q)
     time_info = ""
     if mode == "chrono":
         seconds   = session.get("time_per_question", 30)
         time_info = f"⏱️ مهلتك: {seconds} ثانية لهذا السؤال\n"
 
-    course_info = f"📖 الدرس {q['course_number']}\n" if "course_number" in q else ""
+    course_info = f"📖 الدرس {q['course_number']}  |  " if "course_number" in q else ""
     text = (
-        f"📝 السؤال {idx + 1} من {total}\n"
-        f"{course_info}"
+        f"📝 السؤال {idx + 1} من {total}  |  {course_info}{src_line}\n"
         f"{time_info}"
         f"━━━━━━━━━━━━━━━━━━━━━━\n"
         f"{q['question']}"
@@ -649,32 +660,26 @@ async def handle_answer(callback: CallbackQuery):
 
     mode = session["mode"]
 
-    # البحث عن السؤال بالمعرف (آمن لجميع الأوضاع)
     q = next((qq for qq in session["questions"] if qq["id"] == q_id), None)
     if not q:
         await callback.answer("خطأ في السؤال.")
         return
 
-    # إذا كان السؤال قد أُجيب من قبل
     if q_id in session["answered"]:
         if mode == "exam":
-            # السماح بتعديل الإجابة في وضع الامتحان
             old_chosen = session["answers"].get(q_id)
             if old_chosen == q["correct"]:
                 session["correct"] -= 1
             else:
                 session["wrong"] -= 1
             session["answered"].discard(q_id)
-            # نكمل التسجيل أدناه
         else:
             await callback.answer("لقد أجبت على هذا السؤال بالفعل!")
             return
 
-    # إلغاء مؤقت الكرونو إن وُجد
     if mode == "chrono":
         _cancel_chrono_task(user_id)
 
-    # تسجيل الإجابة
     session["answered"].add(q_id)
     session["answers"][q_id] = chosen
 
@@ -695,9 +700,10 @@ async def handle_answer(callback: CallbackQuery):
         current_idx    = session.get("current_idx", 0)
         answered_count = len(session["answered"])
         total          = len(session["questions"])
+        src_line       = _source_line(q)
         note = f"✏️ إجابتك: {chosen} — يمكنك تغييرها\n"
         text = (
-            f"📝 الامتحان الرسمي\n"
+            f"📝 الامتحان الرسمي  |  {src_line}\n"
             f"━━━━━━━━━━━━━━━━━━━━━━\n"
             f"السؤال {current_idx + 1} من {total}  |  أجبت على: {answered_count}/{total}\n"
             f"{note}"
@@ -782,7 +788,6 @@ async def exam_submit(callback: CallbackQuery):
         await callback.answer("لم تُجب على أي سؤال بعد!", show_alert=True)
         return
 
-    # الأسئلة التي لم يُجب عليها تُحسب خطأ
     for q in session["questions"]:
         if q["id"] not in session["answered"]:
             session["wrong"] += 1
@@ -953,10 +958,11 @@ async def _show_review_question(callback: CallbackQuery, user_id: int):
     is_correct  = chosen == correct
     status_icon = "✅" if is_correct else "❌"
     status_text = "إجابة صحيحة" if is_correct else "إجابة خاطئة"
+    src_badge   = SOURCE_BADGE.get(q.get("source", "official"), "🏛️")
     course_info = f"📖 الدرس {q['course_number']} | " if "course_number" in q else ""
 
     lines = [
-        f"🔍 مراجعة الامتحان — السؤال {idx + 1} من {total}",
+        f"🔍 مراجعة الامتحان — السؤال {idx + 1} من {total}  {src_badge}",
         f"{course_info}{status_icon} {status_text}",
         "━━━━━━━━━━━━━━━━━━━━━━",
         q["question"],
