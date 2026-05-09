@@ -19,12 +19,13 @@ from database import (
     get_leaderboard, get_pending_reports, update_report_status,
     get_reports_count, log_moderation_action,
     get_all_admins, get_admin_by_id, add_admin, remove_admin, update_admin_role,
-    set_course_visibility, get_moderation_logs,
+    set_course_visibility, get_moderation_logs, get_inbox_counts,
 )
 from keyboards import (
-    admin_menu_kb, admin_manage_kb, back_main_kb,
+    admin_menu_kb, admin_manage_kb, back_main_kb, admin_back_kb,
     admin_proposal_action_kb, admin_proposal_view_kb,
-    broadcast_confirm_kb, admin_reports_list_kb, admin_sessions_kb,
+    broadcast_confirm_kb, admin_reports_list_kb,
+    admin_inbox_kb, admin_sessions_subject_kb, admin_sessions_courses_kb,
 )
 from utils import subject_name, score_percentage
 from data.mock_data import QUESTIONS_OFFICIELLES
@@ -81,12 +82,14 @@ async def cmd_admin(message: Message, state: FSMContext):
     await state.clear()
     extra = "\n✅ تم تسجيلك تلقائياً كمدير عام!" if bootstrapped else ""
     label = auth.ROLE_LABEL.get(role, role)
+    counts      = await get_inbox_counts()
+    inbox_count = counts["proposals"] + counts["reports"]
     await message.answer(
         f"👑 لوحة الإدارة\n"
         f"━━━━━━━━━━━━━━━━━━━━━━\n"
         f"مرحباً! دورك: <b>{label}</b>{extra}\n\n"
         "اختر إجراءً:",
-        reply_markup=admin_menu_kb(role)
+        reply_markup=admin_menu_kb(role, inbox_count=inbox_count)
     )
 
 
@@ -97,13 +100,15 @@ async def admin_panel(callback: CallbackQuery, state: FSMContext):
         await callback.answer("⛔ ليس لديك صلاحية.")
         return
     await state.clear()
-    label = auth.ROLE_LABEL.get(role, role)
+    label       = auth.ROLE_LABEL.get(role, role)
+    counts      = await get_inbox_counts()
+    inbox_count = counts["proposals"] + counts["reports"]
     await callback.message.edit_text(
         f"👑 لوحة الإدارة\n"
         f"━━━━━━━━━━━━━━━━━━━━━━\n"
         f"دورك: <b>{label}</b>\n\n"
         "اختر إجراءً:",
-        reply_markup=admin_menu_kb(role)
+        reply_markup=admin_menu_kb(role, inbox_count=inbox_count)
     )
 
 
@@ -128,7 +133,7 @@ async def admin_stats(callback: CallbackQuery):
         f"❌ إجمالي الإجابات الخاطئة: {s['total_wrong']}\n"
         f"📊 معدل النجاح الإجمالي: {s['avg_score']:.1f}%\n"
     )
-    await callback.message.edit_text(text, reply_markup=back_main_kb())
+    await callback.message.edit_text(text, reply_markup=admin_back_kb())
 
 
 @router.callback_query(F.data == "admin_gender_stats")
@@ -146,7 +151,7 @@ async def admin_gender_stats(callback: CallbackQuery):
             f"  اختبارات: {r['total_exams']}\n"
             f"  معدل النجاح: {r['avg_score']:.1f}%\n"
         )
-    await callback.message.edit_text(text, reply_markup=back_main_kb())
+    await callback.message.edit_text(text, reply_markup=admin_back_kb())
 
 
 @router.callback_query(F.data == "admin_hard_subjects")
@@ -161,7 +166,7 @@ async def admin_hard_subjects(callback: CallbackQuery):
     else:
         for i, r in enumerate(rows, 1):
             text += f"\n{i}. سؤال #{r['question_id']} — {r['error_count']} خطأ\n"
-    await callback.message.edit_text(text, reply_markup=back_main_kb())
+    await callback.message.edit_text(text, reply_markup=admin_back_kb())
 
 
 @router.callback_query(F.data == "admin_top_errors")
@@ -176,7 +181,7 @@ async def admin_top_errors(callback: CallbackQuery):
     else:
         for i, r in enumerate(rows, 1):
             text += f"\n{i}. #{r['question_id']} — {r['error_count']} مرة خطأ\n"
-    await callback.message.edit_text(text, reply_markup=back_main_kb())
+    await callback.message.edit_text(text, reply_markup=admin_back_kb())
 
 
 @router.callback_query(F.data == "admin_students")
@@ -199,7 +204,7 @@ async def admin_students(callback: CallbackQuery):
         )
     if len(users) > 15:
         text += f"\n... و{len(users) - 15} طالب آخر"
-    await callback.message.edit_text(text, reply_markup=back_main_kb())
+    await callback.message.edit_text(text, reply_markup=admin_back_kb())
 
 
 @router.callback_query(F.data == "admin_leaderboard")
@@ -220,7 +225,7 @@ async def admin_leaderboard(callback: CallbackQuery):
             uname  = f" (@{r['username']})" if r["username"] else ""
             score  = r["unique_correct"]
             text  += f"{medal} {gender} {name}{uname} — {score} / {TOTAL_QUESTIONS}\n"
-    await callback.message.edit_text(text, reply_markup=back_main_kb())
+    await callback.message.edit_text(text, reply_markup=admin_back_kb())
 
 
 @router.callback_query(F.data == "admin_feedback")
@@ -253,7 +258,26 @@ async def admin_feedback(callback: CallbackQuery):
         text += f"\n{label} — {name} {uname} [{date}]\n{r['content']}\n"
     if len(text) > 4000:
         text = text[:3990] + "\n..."
-    await callback.message.edit_text(text, reply_markup=back_main_kb())
+    await callback.message.edit_text(text, reply_markup=admin_back_kb())
+
+
+# ── البريد (Inbox) ─────────────────────────────────────────────────────────────
+
+@router.callback_query(F.data == "admin_inbox")
+async def admin_inbox(callback: CallbackQuery):
+    if not await auth.is_any_admin(callback.from_user.id):
+        await callback.answer("⛔ ليس لديك صلاحية.")
+        return
+    counts = await get_inbox_counts()
+    total  = counts["proposals"] + counts["reports"]
+    text = (
+        "📮 البريد الوارد\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"📬 غير معالج: {total} رسالة\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "اختر القسم:"
+    )
+    await callback.message.edit_text(text, reply_markup=admin_inbox_kb(counts))
 
 
 # ── Proposals Management (moderator+) ─────────────────────────────────────────
@@ -688,21 +712,45 @@ async def admin_report_done(callback: CallbackQuery):
     await admin_reports(callback)
 
 
-# ── Session Management (super only) ──────────────────────────────────────────
+# ── Session Management (super only) — by subject ─────────────────────────────
+
+from data.mock_data import COURSES_BY_SUBJECT as _CBS
+_SUBJ_SHORT_ADMIN = {"fiqh": "الفقه", "sira": "السيرة", "nahw": "النحو", "tajweed": "التجويد", "aqeeda": "العقيدة"}
+
 
 @router.callback_query(F.data == "admin_sessions")
 async def admin_sessions(callback: CallbackQuery):
     if not await auth.is_super(callback.from_user.id):
         await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
         return
-    hidden = session_state.get_hidden()
-    visible_count = 20 - len(hidden)
+    hidden        = session_state.get_hidden()
+    total_courses = sum(len(v) for v in _CBS.values())
+    visible_count = total_courses - len(hidden)
     await callback.message.edit_text(
         "⚙️ إدارة الجلسات (الدروس)\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"👁️ مرئي: {visible_count} درس  |  🚫 مخفي: {len(hidden)} درس\n\n"
+        f"👁️ مرئي: {visible_count}  |  🚫 مخفي: {len(hidden)}\n\n"
+        "اختر المادة لإدارة دروسها:",
+        reply_markup=admin_sessions_subject_kb()
+    )
+
+
+@router.callback_query(F.data.startswith("admin_sess_subj_"))
+async def admin_sess_subject(callback: CallbackQuery):
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
+        return
+    subject  = callback.data.replace("admin_sess_subj_", "")
+    hidden   = session_state.get_hidden()
+    courses  = _CBS.get(subject, [])
+    name_ar  = _SUBJ_SHORT_ADMIN.get(subject, subject)
+    hidden_n = sum(1 for c in courses if c["course_number"] in hidden)
+    await callback.message.edit_text(
+        f"⚙️ إدارة جلسات {name_ar}\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"👁️ مرئي: {len(courses) - hidden_n}  |  🚫 مخفي: {hidden_n}\n\n"
         "اضغط على درس للتبديل بين الإظهار والإخفاء:",
-        reply_markup=admin_sessions_kb(hidden)
+        reply_markup=admin_sessions_courses_kb(subject, hidden)
     )
 
 
@@ -711,7 +759,11 @@ async def admin_sess_toggle(callback: CallbackQuery):
     if not await auth.is_super(callback.from_user.id):
         await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
         return
-    cn         = int(callback.data.replace("admin_sess_toggle_", ""))
+    rest    = callback.data.replace("admin_sess_toggle_", "")
+    parts   = rest.rsplit("_", 1)
+    subject = parts[0]
+    cn      = int(parts[1])
+
     currently  = session_state.is_hidden(cn)
     new_hidden = not currently
     session_state.set_hidden(cn, new_hidden)
@@ -724,14 +776,16 @@ async def admin_sess_toggle(callback: CallbackQuery):
     await callback.answer(
         f"{'🚫 تم الإخفاء' if new_hidden else '👁️ تم الإظهار'} — الدرس {cn}"
     )
-    hidden = session_state.get_hidden()
-    visible_count = 20 - len(hidden)
+    hidden   = session_state.get_hidden()
+    courses  = _CBS.get(subject, [])
+    name_ar  = _SUBJ_SHORT_ADMIN.get(subject, subject)
+    hidden_n = sum(1 for c in courses if c["course_number"] in hidden)
     await callback.message.edit_text(
-        "⚙️ إدارة الجلسات (الدروس)\n"
+        f"⚙️ إدارة جلسات {name_ar}\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"👁️ مرئي: {visible_count} درس  |  🚫 مخفي: {len(hidden)} درس\n\n"
+        f"👁️ مرئي: {len(courses) - hidden_n}  |  🚫 مخفي: {hidden_n}\n\n"
         "اضغط على درس للتبديل بين الإظهار والإخفاء:",
-        reply_markup=admin_sessions_kb(hidden)
+        reply_markup=admin_sessions_courses_kb(subject, hidden)
     )
 
 
@@ -768,7 +822,7 @@ async def admin_logs(callback: CallbackQuery):
             text      += f"\n🔹 {admin_name} → {action}{details}\n   📅 {date}\n"
     if len(text) > 4000:
         text = text[:3990] + "\n..."
-    await callback.message.edit_text(text, reply_markup=back_main_kb())
+    await callback.message.edit_text(text, reply_markup=admin_back_kb())
 
 
 # ── Broadcast (super/backup only) ─────────────────────────────────────────────
@@ -785,7 +839,7 @@ async def admin_broadcast_start(callback: CallbackQuery, state: FSMContext):
         f"━━━━━━━━━━━━━━━━━━━━━━\n"
         f"👥 عدد المستلمين: {user_count} طالب\n\n"
         "✏️ اكتب الرسالة التي تريد إرسالها:",
-        reply_markup=back_main_kb()
+        reply_markup=admin_back_kb()
     )
 
 

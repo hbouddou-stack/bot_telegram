@@ -18,7 +18,29 @@ async def _build_q_map() -> dict:
     return {q["id"]: q for q in pool}
 
 
-# ── Erreurs ───────────────────────────────────────────────────────────────────
+# ── Erreurs — اختيار المادة أولاً ────────────────────────────────────────────
+
+from aiogram.types import InlineKeyboardMarkup as IKM, InlineKeyboardButton as IKB
+from data.mock_data import SUBJECTS as _SUBJECTS
+
+_SUBJ_NUM = {"fiqh": "1", "sira": "2", "nahw": "3", "tajweed": "4", "aqeeda": "5"}
+_SUBJ_SHORT = {"fiqh": "الفقه", "sira": "السيرة", "nahw": "النحو", "tajweed": "التجويد", "aqeeda": "العقيدة"}
+
+
+def _errors_subjects_kb(subjects_with_counts: dict):
+    keys = [s for s in _SUBJECTS.keys() if s in subjects_with_counts]
+    rows = []
+    for i in range(0, len(keys), 2):
+        row = []
+        for key in keys[i:i + 2]:
+            count = subjects_with_counts[key]
+            num   = _SUBJ_NUM.get(key, "•")
+            name  = _SUBJ_SHORT.get(key, key)
+            row.append(IKB(text=f"{num}. {name} ({count})", callback_data=f"err_subj_{key}"))
+        rows.append(row)
+    rows.append([IKB(text="🏠 القائمة الرئيسية", callback_data="back_main")])
+    return IKM(inline_keyboard=rows)
+
 
 @router.callback_query(F.data == "menu_errors")
 async def menu_errors(callback: CallbackQuery):
@@ -32,20 +54,55 @@ async def menu_errors(callback: CallbackQuery):
         return
 
     q_map = await _build_q_map()
-    text  = f"❌ أخطاؤك المسجلة ({len(error_ids)} سؤال)\n━━━━━━━━━━━━━━━━━━━━━━\n"
-    shown = 0
+    subjects_with_counts: dict = {}
     for qid in error_ids:
         q = q_map.get(qid)
-        if q and shown < 8:
-            badge = SOURCE_BADGE.get(q.get("source", "official"), "🏛️")
-            text += f"\n🔴 {badge} {q['question']}\n   📚 {subject_name(q['subject'])}\n"
-            shown += 1
+        if q:
+            subj = q["subject"]
+            subjects_with_counts[subj] = subjects_with_counts.get(subj, 0) + 1
 
-    if len(error_ids) > 8:
-        text += f"\n... و{len(error_ids) - 8} سؤال آخر"
+    if not subjects_with_counts:
+        await callback.message.edit_text(
+            "❌ لا توجد أخطاء مسجلة.",
+            reply_markup=back_main_kb()
+        )
+        return
 
-    text += "\n\n💡 يمكنك مراجعة أخطائك عبر وضع 'مراجعة الأخطاء' في الاختبارات."
-    await callback.message.edit_text(text, reply_markup=back_main_kb())
+    await callback.message.edit_text(
+        f"❌ أخطاؤك المسجلة ({len(error_ids)} سؤال)\n\n"
+        "اختر المادة لعرض أخطائها:",
+        reply_markup=_errors_subjects_kb(subjects_with_counts)
+    )
+
+
+@router.callback_query(F.data.startswith("err_subj_"))
+async def errors_by_subject(callback: CallbackQuery):
+    subject   = callback.data.replace("err_subj_", "")
+    error_ids = await get_user_errors(callback.from_user.id)
+    q_map     = await _build_q_map()
+
+    questions = [q_map[qid] for qid in error_ids if qid in q_map and q_map[qid]["subject"] == subject]
+
+    if not questions:
+        await callback.message.edit_text(
+            f"❌ لا توجد أخطاء مسجلة في {subject_name(subject)}.",
+            reply_markup=back_main_kb()
+        )
+        return
+
+    text  = f"❌ أخطاؤك في {subject_name(subject)} ({len(questions)} سؤال)\n━━━━━━━━━━━━━━━━━━━━━━\n"
+    for i, q in enumerate(questions[:8], 1):
+        badge = SOURCE_BADGE.get(q.get("source", "official"), "🏛️")
+        text += f"\n{i}. {badge} {q['question'][:70]}{'...' if len(q['question']) > 70 else ''}\n"
+    if len(questions) > 8:
+        text += f"\n... و{len(questions) - 8} سؤال آخر"
+    text += "\n\n💡 راجع أخطاءك عبر «مراجعة الأخطاء» في الاختبارات."
+
+    kb = IKM(inline_keyboard=[
+        [IKB(text="↩️ المواد", callback_data="menu_errors")],
+        [IKB(text="🏠 القائمة الرئيسية", callback_data="back_main")],
+    ])
+    await callback.message.edit_text(text, reply_markup=kb)
 
 
 @router.message(Command("errors"))

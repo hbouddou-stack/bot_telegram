@@ -10,7 +10,7 @@ from keyboards import (
     courses_kb, courses_range_from_kb, courses_range_to_kb,
     question_count_kb, quick_exam_count_kb, exam_type_kb, chrono_time_kb,
     answer_kb, exam_question_nav_kb, next_question_kb, end_exam_kb,
-    end_exam_with_review_kb, exam_review_nav_kb, main_menu_kb
+    end_exam_with_review_kb, exam_review_nav_kb, main_menu_kb, exam_confirm_kb,
 )
 from utils import (
     score_percentage, subject_name, course_label,
@@ -437,23 +437,51 @@ async def count_selected(callback: CallbackQuery):
     )
 
 
+_MODE_DESC = {
+    "normal": (
+        "📘 تمارين تدريبية\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "• تظهر الإجابة الصحيحة فوراً بعد كل سؤال\n"
+        "• يمكنك التعلم من أخطائك مباشرة\n"
+        "• مناسب للمراجعة اليومية والتدريب\n\n"
+        "هل تريد البدء؟"
+    ),
+    "exam": (
+        "📝 امتحان تجريبي\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "• لا تظهر الإجابات أثناء الامتحان\n"
+        "• يمكنك التنقل بين الأسئلة والتعديل بحرية\n"
+        "• نتيجتك الكاملة تظهر عند الإنهاء\n"
+        "• يمكنك مراجعة كل سؤال بعد الانتهاء\n\n"
+        "هل تريد البدء؟"
+    ),
+}
+
+
 @router.callback_query(F.data.startswith("etype_"))
 async def exam_type_selected(callback: CallbackQuery):
-    data      = callback.data.replace("etype_", "")
-    parts     = data.split("_", 1)
-    mode      = parts[0]
-    rest      = parts[1] if len(parts) > 1 else ""
+    data       = callback.data.replace("etype_", "")
+    parts      = data.split("_", 1)
+    mode       = parts[0]
+    rest       = parts[1] if len(parts) > 1 else ""
     rest_parts = rest.split("_", 1)
-    count_str = rest_parts[0]
-    scope     = rest_parts[1] if len(rest_parts) > 1 else ""
+    count_str  = rest_parts[0]
+    scope      = rest_parts[1] if len(rest_parts) > 1 else ""
 
     if mode == "chrono":
         await callback.message.edit_text(
-            "⏱️ الوضع الزمني\n"
+            "⏱️ التحدي بالتوقيت\n"
             "━━━━━━━━━━━━━━━━━━━━━━\n"
             "اختر الوقت المسموح به لكل سؤال:\n\n"
             "إذا انتهى الوقت ينتقل البوت تلقائياً للسؤال التالي.",
             reply_markup=chrono_time_kb(f"{count_str}_{scope}")
+        )
+        return
+
+    if mode in ("normal", "exam"):
+        await callback.message.edit_text(
+            _MODE_DESC[mode],
+            reply_markup=exam_confirm_kb(mode, rest)
         )
         return
 
@@ -462,8 +490,46 @@ async def exam_type_selected(callback: CallbackQuery):
         return
 
     count = parse_count(count_str, len(questions))
-    if mode in ("random", "errors"):
+    if mode == "errors":
         random.shuffle(questions)
+    questions = questions[:count]
+
+    if not questions:
+        await callback.answer("لا توجد أسئلة متاحة!")
+        return
+
+    user_id = callback.from_user.id
+    exam_sessions[user_id] = {
+        "questions":   questions,
+        "index":       0,
+        "current_idx": 0,
+        "correct":     0,
+        "wrong":       0,
+        "mode":        mode,
+        "start_time":  time.time(),
+        "answered":    set(),
+        "subject":     questions[0]["subject"],
+        "answers":     {},
+    }
+    await _send_question(callback, user_id)
+
+
+@router.callback_query(F.data.startswith("estart_"))
+async def exam_start_confirmed(callback: CallbackQuery):
+    """Called after user confirms mode description — actually starts the exam."""
+    data       = callback.data.replace("estart_", "")
+    parts      = data.split("_", 1)
+    mode       = parts[0]
+    rest       = parts[1] if len(parts) > 1 else ""
+    rest_parts = rest.split("_", 1)
+    count_str  = rest_parts[0]
+    scope      = rest_parts[1] if len(rest_parts) > 1 else ""
+
+    questions = await _resolve_questions(callback, mode, scope)
+    if questions is None:
+        return
+
+    count = parse_count(count_str, len(questions))
     questions = questions[:count]
 
     if not questions:
@@ -592,12 +658,12 @@ async def _send_question(callback: CallbackQuery, user_id: int):
         src_line      = _source_line(q)
         note = f"✏️ إجابتك: {chosen} — يمكنك تغييرها\n" if is_answered else "👆 اختر إجابتك:\n"
         text = (
-            f"📝 الامتحان الرسمي  |  {src_line}\n"
+            f"📝 الامتحان التجريبي  |  {src_line}\n"
             f"━━━━━━━━━━━━━━━━━━━━━━\n"
             f"السؤال {idx + 1} من {total}  |  أجبت على: {answered_count}/{total}\n"
             f"{note}"
             f"━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"{q['question']}"
+            f"<b>{q['question']}</b>"
         )
         await callback.message.edit_text(
             text,
@@ -625,7 +691,7 @@ async def _send_question(callback: CallbackQuery, user_id: int):
         f"📝 السؤال {idx + 1} من {total}  |  {course_info}{src_line}\n"
         f"{time_info}"
         f"━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"{q['question']}"
+        f"<b>{q['question']}</b>"
     )
     await callback.message.edit_text(text, reply_markup=answer_kb(q["id"], q["choices"]))
 
@@ -703,12 +769,12 @@ async def handle_answer(callback: CallbackQuery):
         src_line       = _source_line(q)
         note = f"✏️ إجابتك: {chosen} — يمكنك تغييرها\n"
         text = (
-            f"📝 الامتحان الرسمي  |  {src_line}\n"
+            f"📝 الامتحان التجريبي  |  {src_line}\n"
             f"━━━━━━━━━━━━━━━━━━━━━━\n"
             f"السؤال {current_idx + 1} من {total}  |  أجبت على: {answered_count}/{total}\n"
             f"{note}"
             f"━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"{q['question']}"
+            f"<b>{q['question']}</b>"
         )
         await callback.message.edit_text(
             text,
@@ -881,11 +947,11 @@ async def _show_results(callback: CallbackQuery, user_id: int):
     else:             grade = "يحتاج مراجعة ❌"
 
     mode_names = {
-        "normal": "📘 عادي",
-        "chrono": "⏱️ كرونو",
+        "normal": "📘 تمارين تدريبية",
+        "chrono": "⏱️ التحدي بالتوقيت",
         "random": "🎲 عشوائي",
-        "errors": "❌ مراجعة أخطاء",
-        "exam":   "📝 امتحان رسمي",
+        "errors": "❌ مراجعة الأخطاء",
+        "exam":   "📝 امتحان تجريبي",
     }
     mode_label = mode_names.get(session["mode"], session["mode"])
     elapsed    = int(time.time() - session["start_time"])

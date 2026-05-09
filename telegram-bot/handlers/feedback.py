@@ -94,7 +94,7 @@ STATUS_LABELS = {"pending": "بانتظار المراجعة", "accepted": "مق
 async def menu_corner(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     await callback.message.edit_text(
-        "📬 ركن الطالب\n"
+        "📬 ركن التفاعل\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
         "هنا يمكنك التواصل مع إدارة الأكاديمية بكل حرية.\n\n"
         "اختر ما تريد:",

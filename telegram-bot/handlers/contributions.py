@@ -328,6 +328,18 @@ async def contrib_view_proposal(callback: CallbackQuery):
 
 # ── نظام الإبلاغ ──────────────────────────────────────────────────────────────
 
+@router.callback_query(F.data.startswith("report_q_"))
+async def report_quick(callback: CallbackQuery):
+    """In-quiz quick report button — redirects straight to type picker."""
+    q_id = int(callback.data.replace("report_q_", ""))
+    await callback.message.edit_text(
+        "🚨 إبلاغ عن سؤال\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "اختر نوع المشكلة:",
+        reply_markup=report_type_kb(q_id, "o")
+    )
+
+
 @router.callback_query(F.data.startswith("report_s_"))
 async def report_start(callback: CallbackQuery):
     parts = callback.data.replace("report_s_", "").split("_", 1)

@@ -758,3 +758,22 @@ async def get_moderation_logs(limit: int = 25) -> list:
             LIMIT ?
         """, (limit,)) as cursor:
             return await cursor.fetchall()
+
+
+async def get_inbox_counts() -> dict:
+    """Returns counts for admin البريد: pending proposals, pending reports, total feedback."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT COUNT(*) as cnt FROM questions_proposees WHERE status = 'pending'"
+        ) as c:
+            proposals = (await c.fetchone())["cnt"]
+        async with db.execute(
+            "SELECT COUNT(*) as cnt FROM question_reports WHERE status = 'pending'"
+        ) as c:
+            reports = (await c.fetchone())["cnt"]
+        async with db.execute(
+            "SELECT COUNT(*) as cnt FROM student_feedback"
+        ) as c:
+            feedback = (await c.fetchone())["cnt"]
+    return {"proposals": proposals, "reports": reports, "feedback": feedback}
