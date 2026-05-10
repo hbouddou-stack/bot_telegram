@@ -3,6 +3,7 @@ from aiogram.filters import CommandStart
 from aiogram.types import Message, CallbackQuery
 from database import get_user, create_user, update_user_gender
 from keyboards import gender_kb, main_menu_kb, tutorial_nav_kb
+import auth
 
 router = Router()
 
@@ -72,41 +73,48 @@ async def cmd_start(message: Message):
         )
     else:
         name = message.from_user.first_name
+        is_admin = await auth.is_any_admin(message.from_user.id)
         await message.answer(
             f"أهلاً بعودتك {name}! 🌟\n\n"
             "اختر ما تريد من القائمة أدناه:",
-            reply_markup=main_menu_kb()
+            reply_markup=main_menu_kb(is_admin)
         )
 
 
 @router.callback_query(F.data == "gender_male")
 async def set_gender_male(callback: CallbackQuery):
     await update_user_gender(callback.from_user.id, "male")
+    is_admin = await auth.is_any_admin(callback.from_user.id)
     await callback.message.edit_text(
         "جزاك الله خيراً يا أخي 🌟\n\n"
         "أهلاً بك في أكاديمية الإمام الباجي للعلوم الشرعية!\n"
         "اختر ما تريد من القائمة أدناه:",
-        reply_markup=main_menu_kb()
+        reply_markup=main_menu_kb(is_admin)
     )
 
 
 @router.callback_query(F.data == "gender_female")
 async def set_gender_female(callback: CallbackQuery):
     await update_user_gender(callback.from_user.id, "female")
+    is_admin = await auth.is_any_admin(callback.from_user.id)
     await callback.message.edit_text(
         "جزاكِ الله خيراً يا أختي 🌟\n\n"
         "أهلاً بكِ في أكاديمية الإمام الباجي للعلوم الشرعية!\n"
         "اختاري ما تريدين من القائمة أدناه:",
-        reply_markup=main_menu_kb()
+        reply_markup=main_menu_kb(is_admin)
     )
 
 
 @router.callback_query(F.data == "back_main")
 async def back_main(callback: CallbackQuery):
+    is_admin = await auth.is_any_admin(callback.from_user.id)
+    # Visual indicator when returning from admin mode
+    if is_admin:
+        await callback.answer("👤 لقد عدت إلى وضع المستخدم", show_alert=False)
     await callback.message.edit_text(
         "🏛️ أكاديمية الإمام الباجي للعلوم الشرعية\n\n"
         "اختر ما تريد من القائمة أدناه:",
-        reply_markup=main_menu_kb()
+        reply_markup=main_menu_kb(is_admin)
     )
 
 

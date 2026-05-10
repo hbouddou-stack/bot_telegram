@@ -5,33 +5,46 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     Message, CallbackQuery,
-    InlineKeyboardMarkup, InlineKeyboardButton,
+    InlineKeyboardMarkup, InlineKeyboardButton, FSInputFile
 )
 
 import auth
 import session_state
+import student_buttons_state
 from database import (
     get_global_admin_stats, get_stats_by_gender, get_top_error_questions,
     get_all_users, get_all_proposals_admin,
     update_proposal_full, get_proposal_by_id, get_proposals_count_by_status,
     get_user_count,
-    get_all_feedback, get_feedback_count_by_type, get_all_user_ids,
-    get_leaderboard, get_pending_reports, update_report_status,
+    get_user_count,
+    get_all_feedback, get_feedback_count_by_type, get_feedback_by_type_and_status, update_feedback_status, get_feedback_by_id, get_all_user_ids,
+    get_leaderboard, get_top_contributors, get_pending_reports, update_report_status,
     get_reports_count, log_moderation_action,
     get_all_admins, get_admin_by_id, add_admin, remove_admin, update_admin_role,
-    set_course_visibility, get_moderation_logs, get_inbox_counts,
+    set_course_visibility, set_student_button_visibility, get_moderation_logs, get_inbox_counts,
 )
 from keyboards import (
-    admin_menu_kb, admin_manage_kb, back_main_kb, admin_back_kb,
+    admin_menu_kb, admin_manage_kb, admin_stats_menu_kb, back_main_kb, admin_back_kb,
     admin_proposal_action_kb, admin_proposal_view_kb,
-    broadcast_confirm_kb, admin_reports_list_kb,
+    broadcast_options_kb, community_challenge_play_kb, admin_reports_list_kb,
     admin_inbox_kb, admin_sessions_subject_kb, admin_sessions_courses_kb,
+    admin_student_buttons_kb, admin_edit_student_buttons_kb, admin_settings_menu_kb,
+    admin_feedback_menu_kb, admin_feedback_action_kb, admin_feedback_status_menu_kb,
+    admin_data_menu_kb,
 )
 from utils import subject_name, score_percentage
-from data.mock_data import QUESTIONS_OFFICIELLES
+from data.data_manager import QUESTIONS_OFFICIELLES
 
 TOTAL_QUESTIONS = len(QUESTIONS_OFFICIELLES)
 router = Router()
+
+
+def _get_gender_emoji(gender: str) -> str:
+    if gender == "male":
+        return "👦"
+    elif gender == "female":
+        return "👧"
+    return "👤"
 
 
 # ── FSM States ────────────────────────────────────────────────────────────────
@@ -47,6 +60,13 @@ class AdminProposalState(StatesGroup):
     mod_question  = State()
     mod_correct   = State()
     mod_feedback  = State()
+
+
+class AdminFeedbackReplyState(StatesGroup):
+    reply_text = State()
+
+class AdminDataState(StatesGroup):
+    waiting_for_csv = State()
 
 
 class AdminMgmtState(StatesGroup):
@@ -100,15 +120,57 @@ async def admin_panel(callback: CallbackQuery, state: FSMContext):
         await callback.answer("⛔ ليس لديك صلاحية.")
         return
     await state.clear()
+    await callback.answer("تم التبديل إلى وضع الإدارة 👑", show_alert=True)
     label       = auth.ROLE_LABEL.get(role, role)
     counts      = await get_inbox_counts()
-    inbox_count = counts["proposals"] + counts["reports"]
+    inbox_count = counts["proposals"] + counts["reports"] + counts.get("feedback", 0)
     await callback.message.edit_text(
         f"👑 لوحة الإدارة\n"
         f"━━━━━━━━━━━━━━━━━━━━━━\n"
         f"دورك: <b>{label}</b>\n\n"
         "اختر إجراءً:",
         reply_markup=admin_menu_kb(role, inbox_count=inbox_count)
+    )
+
+
+@router.callback_query(F.data == "admin_settings_menu")
+async def admin_settings_menu(callback: CallbackQuery):
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
+        return
+    await callback.message.edit_text(
+        "⚙️ الإعدادات والمشرفين\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "اختر القسم الذي تريد إدارته:",
+        reply_markup=admin_settings_menu_kb()
+    )
+
+
+@router.callback_query(F.data == "admin_backup_db")
+async def admin_backup_db(callback: CallbackQuery):
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
+        return
+    import os
+    from database import DB_PATH
+    if os.path.exists(DB_PATH):
+        doc = FSInputFile(DB_PATH)
+        await callback.message.answer_document(doc, caption="📦 نسخة احتياطية لقاعدة البيانات")
+        await callback.answer("✅ تم إرسال النسخة بنجاح")
+    else:
+        await callback.answer("❌ لم يتم العثور على قاعدة البيانات!")
+
+
+@router.callback_query(F.data == "admin_stats_menu")
+async def admin_stats_menu(callback: CallbackQuery):
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
+        return
+    await callback.message.edit_text(
+        "📈 مركز الإحصائيات\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "اختر نوع البيانات التي تريد عرضها:",
+        reply_markup=admin_stats_menu_kb()
     )
 
 
@@ -212,54 +274,335 @@ async def admin_leaderboard(callback: CallbackQuery):
     if not await auth.is_super(callback.from_user.id):
         await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
         return
-    rows   = await get_leaderboard(limit=15)
+    await callback.message.edit_text(
+        "🏆 <b>الترتيب الإداري</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n\n"
+        "اختر نوع الترتيب:",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🥇 ترتيب الإجابات الصحيحة", callback_data="admin_leaderboard_correct")],
+            [InlineKeyboardButton(text="🌟 ترتيب المساهمات", callback_data="admin_leaderboard_contributions")],
+            [InlineKeyboardButton(text="↩️ لوحة الإدارة", callback_data="admin_panel")],
+        ]),
+        parse_mode="HTML"
+    )
+
+
+@router.callback_query(F.data == "admin_leaderboard_correct")
+async def admin_leaderboard_correct(callback: CallbackQuery):
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
+        return
+    rows = await get_leaderboard(limit=15)
     medals = {1: "🥇", 2: "🥈", 3: "🥉"}
-    text   = "🏆 لوحة المتصدرين\n━━━━━━━━━━━━━━━━━━━━━━\n"
+    text = "🥇 <b>ترتيب الإجابات الصحيحة</b>\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
     if not rows or all(r["unique_correct"] == 0 for r in rows):
         text += "لا توجد بيانات بعد."
     else:
         for i, r in enumerate(rows, 1):
             medal  = medals.get(i, f"{i}.")
-            gender = "👦" if r["gender"] == "male" else "👧" if r["gender"] == "female" else "👤"
+            gender = _get_gender_emoji(r.get("gender", ""))
             name   = r["first_name"] or "مجهول"
             uname  = f" (@{r['username']})" if r["username"] else ""
             score  = r["unique_correct"]
             text  += f"{medal} {gender} {name}{uname} — {score} / {TOTAL_QUESTIONS}\n"
-    await callback.message.edit_text(text, reply_markup=admin_back_kb())
+    await callback.message.edit_text(
+        text,
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🏆 ترتيب آخر", callback_data="admin_leaderboard")],
+            [InlineKeyboardButton(text="↩️ لوحة الإدارة", callback_data="admin_panel")],
+        ]),
+        parse_mode="HTML"
+    )
 
 
-@router.callback_query(F.data == "admin_feedback")
-async def admin_feedback(callback: CallbackQuery):
+@router.callback_query(F.data == "admin_leaderboard_contributions")
+async def admin_leaderboard_contributions(callback: CallbackQuery):
     if not await auth.is_super(callback.from_user.id):
         await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
         return
-    counts = await get_feedback_count_by_type()
-    rows   = await get_all_feedback(limit=15)
+    contributors = await get_top_contributors(limit=15)
+    medals = {1: "🥇", 2: "🥈", 3: "🥉"}
+    text = "🌟 <b>ترتيب المساهمات</b>\n━━━━━━━━━━━━━━━━━━━━━━\n\n"
+    if not contributors:
+        text += "لا توجد مساهمات مقبولة بعد."
+    else:
+        for i, contrib in enumerate(contributors, 1):
+            medal = medals.get(i, f"{i}.")
+            gender = _get_gender_emoji(contrib.get("gender", ""))
+            name = contrib.get("first_name") or f"المستخدم {contrib.get('user_id')}"
+            normal = contrib.get("normal_count", 0)
+            golden = contrib.get("golden_count", 0)
+            text += f"{medal} {gender} {name}\n"
+            text += f"   ✅ {normal} عادي"
+            if golden > 0:
+                text += f"  |  ⭐ {golden} ذهبي"
+            text += "\n\n"
+    await callback.message.edit_text(
+        text,
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🏆 ترتيب آخر", callback_data="admin_leaderboard")],
+            [InlineKeyboardButton(text="↩️ لوحة الإدارة", callback_data="admin_panel")],
+        ]),
+        parse_mode="HTML"
+    )
+
+
+@router.callback_query(F.data == "admin_feedback")
+async def admin_feedback(callback: CallbackQuery, state: FSMContext):
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
+        return
+    await state.clear()
+    
+    counts_db = await get_feedback_count_by_type()
+    counts_dict = {row["feedback_type"]: row["unread_cnt"] for row in counts_db}
+    
+    await callback.message.edit_text(
+        "📬 ملاحظات الطلاب\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "اختر القسم الذي تريد مراجعته:\n",
+        reply_markup=admin_feedback_menu_kb(counts_dict)
+    )
+
+async def _show_feedback_item(callback: CallbackQuery, state: FSMContext, category: str, list_status: str, offset: int = 0):
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ ليس لديك صلاحية.")
+        return
+    await state.clear()
+    
+    feedbacks = await get_feedback_by_type_and_status(category, status=list_status)
+    
     type_labels = {
         "problem":     "🚨 مشاكل",
         "improvement": "💡 تحسينات",
         "review":      "⭐ تقييمات",
     }
-    summary = "".join(
-        f"  {type_labels.get(r['feedback_type'], r['feedback_type'])}: {r['cnt']}\n"
-        for r in counts
-    ) or "  لا توجد ملاحظات بعد.\n"
-    text = (
-        "📬 ملاحظات الطلاب\n"
-        "━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"{summary}"
-        "━━━━━━━━━━━━━━━━━━━━━━\n"
-    )
-    for r in rows:
-        label = type_labels.get(r["feedback_type"], r["feedback_type"])
-        name  = r["first_name"] or "مجهول"
-        uname = f"@{r['username']}" if r["username"] else ""
-        date  = (r["created_at"] or "")[:10]
-        text += f"\n{label} — {name} {uname} [{date}]\n{r['content']}\n"
-    if len(text) > 4000:
-        text = text[:3990] + "\n..."
-    await callback.message.edit_text(text, reply_markup=admin_back_kb())
+    label = type_labels.get(category, category)
+    
+    if not feedbacks:
+        await callback.message.edit_text(
+            f"{label}\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            "لا توجد ملاحظات في هذا القسم.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="↩️ رجوع للقائمة", callback_data=f"admin_fb_cat_{category}")]
+            ])
+        )
+        return
 
+    total = len(feedbacks)
+    offset = max(0, min(offset, total - 1))
+    f = feedbacks[offset]
+    
+    name  = f["first_name"] or "مجهول"
+    uname = f"@{f['username']}" if f["username"] else ""
+    date  = (f["created_at"] or "")[:10]
+    
+    text = (
+        f"{label} [{offset + 1}/{total}]\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"👤 الطالب: {name} {uname}\n"
+        f"📅 التاريخ: {date}\n\n"
+        f"💬 <b>الرسالة:</b>\n{f['content']}\n"
+    )
+    if f['status'] == 'replied' and f.get('admin_reply'):
+        text += f"\n<b>رد الإدارة:</b>\n{f['admin_reply']}"
+    
+    await callback.message.edit_text(
+        text, 
+        reply_markup=admin_feedback_action_kb(f['id'], idx=offset, total=total, category=category, msg_status=f['status'], list_status=list_status),
+        parse_mode="HTML"
+    )
+
+@router.callback_query(F.data.startswith("admin_fb_cat_"))
+async def admin_feedback_cat(callback: CallbackQuery, state: FSMContext):
+    category = callback.data.replace("admin_fb_cat_", "")
+    type_labels = {
+        "problem":     "🚨 مشاكل",
+        "improvement": "💡 تحسينات",
+        "review":      "⭐ تقييمات",
+    }
+    label = type_labels.get(category, category)
+    
+    await callback.message.edit_text(
+        f"{label}\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "اختر تصنيف الرسائل:\n",
+        reply_markup=admin_feedback_status_menu_kb(category)
+    )
+
+@router.callback_query(F.data.startswith("admin_fb_nav_"))
+async def admin_feedback_nav(callback: CallbackQuery, state: FSMContext):
+    parts = callback.data.split("_")
+    category = parts[3]
+    list_status = parts[4]
+    offset = int(parts[5])
+    await _show_feedback_item(callback, state, category, list_status, offset=offset)
+
+@router.callback_query(F.data.startswith("admin_fb_read_"))
+async def admin_feedback_read(callback: CallbackQuery, state: FSMContext):
+    if not await auth.is_super(callback.from_user.id):
+        return
+    parts = callback.data.replace("admin_fb_read_", "").split("_")
+    fb_id = int(parts[0])
+    list_status = parts[1] if len(parts) > 1 else "pending"
+    
+    f = await get_feedback_by_id(fb_id)
+    if not f:
+        await callback.answer("الملاحظة غير موجودة.")
+        return
+    
+    await update_feedback_status(fb_id, "reviewed", "")
+    await log_moderation_action(callback.from_user.id, callback.from_user.username or "", "review", "feedback", fb_id, "")
+    await callback.answer("✅ تم تحديدها كمقروءة")
+    await _show_feedback_item(callback, state, f['feedback_type'], list_status, offset=0)
+
+@router.callback_query(F.data.startswith("admin_fb_reply_"))
+async def admin_feedback_reply_start(callback: CallbackQuery, state: FSMContext):
+    if not await auth.is_super(callback.from_user.id):
+        return
+    parts = callback.data.replace("admin_fb_reply_", "").split("_")
+    fb_id = int(parts[0])
+    list_status = parts[1] if len(parts) > 1 else "pending"
+    
+    f = await get_feedback_by_id(fb_id)
+    if not f:
+        return
+    
+    await state.set_state(AdminFeedbackReplyState.reply_text)
+    await state.update_data(feedback_id=fb_id, user_id=f['user_id'], category=f['feedback_type'], list_status=list_status)
+    
+    await callback.message.edit_text(
+        "💬 <b>الرد على الطالب:</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "اكتب رسالتك وسيتلقاها الطالب مباشرة.\n\n"
+        "أرسل /cancel للإلغاء.",
+        parse_mode="HTML"
+    )
+
+@router.message(AdminFeedbackReplyState.reply_text)
+async def admin_feedback_reply_text(message: Message, state: FSMContext):
+    if not await auth.is_super(message.from_user.id):
+        return
+    
+    if message.text.strip() == "/cancel":
+        await state.clear()
+        await message.answer("❌ تم الإلغاء.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="↩️ رجوع للتصنيفات", callback_data="admin_feedback")]]))
+        return
+        
+    data = await state.get_data()
+    fb_id = data["feedback_id"]
+    user_id = data["user_id"]
+    category = data["category"]
+    list_status = data.get("list_status", "pending")
+    reply_msg = message.text.strip()
+    
+    await update_feedback_status(fb_id, "replied", reply_msg)
+    await log_moderation_action(message.from_user.id, message.from_user.username or "", "reply", "feedback", fb_id, reply_msg)
+    
+    try:
+        await message.bot.send_message(
+            user_id,
+            f"🔔 <b>رد من الإدارة بخصوص ملاحظتك:</b>\n\n"
+            f"{reply_msg}",
+            parse_mode="HTML"
+        )
+    except Exception:
+        pass
+        
+    await state.clear()
+    
+    # Send a new message instead of editing, because we are in a message handler
+    await message.answer(
+        "✅ تم إرسال الرد وتحديد الملاحظة كمقروءة.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="↩️ رجوع للملاحظات", callback_data=f"admin_fb_nav_{category}_{list_status}_0")]
+        ])
+    )
+
+
+# ── إدارة البيانات (CSV) ──────────────────────────────────────────────────────
+
+from aiogram.types import FSInputFile
+import os
+import data.data_manager as dm
+
+@router.callback_query(F.data == "admin_data_menu")
+async def admin_data_menu(callback: CallbackQuery):
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ ليس لديك صلاحية.")
+        return
+    await callback.message.edit_text(
+        "📦 <b>إدارة البيانات (CSV)</b>\n\n"
+        "يمكنك تحميل ملف الأسئلة الحالي أو رفع ملف جديد لتحديث البيانات.",
+        reply_markup=admin_data_menu_kb(),
+        parse_mode="HTML"
+    )
+
+@router.callback_query(F.data == "admin_data_export")
+async def admin_data_export(callback: CallbackQuery):
+    if not await auth.is_super(callback.from_user.id):
+        return
+    csv_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'data', 'questions.csv')
+    if os.path.exists(csv_path):
+        doc = FSInputFile(csv_path)
+        await callback.message.answer_document(doc, caption="ملف الأسئلة الحالي (questions.csv)")
+    else:
+        await callback.answer("الملف غير موجود!", show_alert=True)
+    await callback.answer()
+
+@router.callback_query(F.data == "admin_data_import")
+async def admin_data_import_start(callback: CallbackQuery, state: FSMContext):
+    if not await auth.is_super(callback.from_user.id):
+        return
+    await state.set_state(AdminDataState.waiting_for_csv)
+    await callback.message.edit_text(
+        "📤 <b>رفع ملف جديد (Importer)</b>\n\n"
+        "يرجى إرسال ملف بصيغة <code>.csv</code> يحتوي على البيانات الجديدة.\n"
+        "أرسل /cancel للإلغاء.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="↩️ رجوع", callback_data="admin_data_menu")]
+        ]),
+        parse_mode="HTML"
+    )
+
+@router.callback_query(F.data == "admin_data_gsync")
+async def admin_data_gsync(callback: CallbackQuery):
+    if not await auth.is_super(callback.from_user.id):
+        return
+    await callback.message.edit_text(
+        "🔄 <b>مزامنة Google Sheets</b>\n\n"
+        "هذه الميزة ستسمح لك بربط البوت بملف Google Sheets مباشرة.\n"
+        "لإعدادها، ستحتاج إلى:\n"
+        "1. إنشاء حساب Google Service Account.\n"
+        "2. مشاركة ملف Sheets مع الإيميل الخاص بالحساب.\n"
+        "3. وضع مفاتيح API في إعدادات البوت.\n\n"
+        "<i>(سيتم تفعيل هذه الميزة لاحقاً بناءً على طلبك)</i>",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="↩️ رجوع", callback_data="admin_data_menu")]
+        ]),
+        parse_mode="HTML"
+    )
+
+@router.message(AdminDataState.waiting_for_csv, F.document)
+async def admin_data_csv_upload(message: Message, state: FSMContext):
+    doc = message.document
+    if not doc.file_name.endswith('.csv'):
+        await message.answer("يرجى إرسال ملف بصيغة .csv حصراً.")
+        return
+        
+    csv_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'data', 'questions.csv')
+    
+    file_info = await message.bot.get_file(doc.file_id)
+    await message.bot.download_file(file_info.file_path, destination=csv_path)
+    
+    dm.load_data()
+    
+    await state.clear()
+    await message.answer("✅ تم تحديث البيانات بنجاح! تم تحميل الأسئلة الجديدة.", 
+                         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                             [InlineKeyboardButton(text="↩️ رجوع للإعدادات", callback_data="admin_settings_menu")]
+                         ]))
 
 # ── البريد (Inbox) ─────────────────────────────────────────────────────────────
 
@@ -269,7 +612,7 @@ async def admin_inbox(callback: CallbackQuery):
         await callback.answer("⛔ ليس لديك صلاحية.")
         return
     counts = await get_inbox_counts()
-    total  = counts["proposals"] + counts["reports"]
+    total  = counts["proposals"] + counts["reports"] + counts.get("feedback", 0)
     text = (
         "📮 البريد الوارد\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -714,7 +1057,7 @@ async def admin_report_done(callback: CallbackQuery):
 
 # ── Session Management (super only) — by subject ─────────────────────────────
 
-from data.mock_data import COURSES_BY_SUBJECT as _CBS
+from data.data_manager import COURSES_BY_SUBJECT as _CBS
 _SUBJ_SHORT_ADMIN = {"fiqh": "الفقه", "sira": "السيرة", "nahw": "النحو", "tajweed": "التجويد", "aqeeda": "العقيدة"}
 
 
@@ -789,6 +1132,78 @@ async def admin_sess_toggle(callback: CallbackQuery):
     )
 
 
+# ── Student Menu Button Management (super only) ────────────────────────────────
+
+@router.callback_query(F.data == "admin_buttons_menu")
+async def admin_buttons_menu(callback: CallbackQuery):
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
+        return
+    hidden_buttons = student_buttons_state.get_hidden()
+    total = len(student_buttons_state.AVAILABLE_BUTTONS)
+    visible_count = total - len(hidden_buttons)
+    
+    await callback.message.edit_text(
+        "📋 إدارة أزرار القائمة الرئيسية للطلاب\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"👁️ مرئي: {visible_count}  |  🚫 مخفي: {len(hidden_buttons)}\n\n"
+        "اضغط أدناه لتعديل الأزرار:",
+        reply_markup=admin_student_buttons_kb()
+    )
+
+
+@router.callback_query(F.data == "admin_edit_buttons")
+async def admin_edit_buttons(callback: CallbackQuery):
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
+        return
+    hidden_buttons = student_buttons_state.get_hidden()
+    await callback.message.edit_text(
+        "⚙️ إدارة أزرار القائمة الرئيسية\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "اضغط على أي زر للتبديل بين الإظهار والإخفاء:",
+        reply_markup=admin_edit_student_buttons_kb(hidden_buttons)
+    )
+
+
+@router.callback_query(F.data.startswith("admin_toggle_button_"))
+async def admin_toggle_button(callback: CallbackQuery):
+    if not await auth.is_super(callback.from_user.id):
+        await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
+        return
+    
+    button_id = callback.data.replace("admin_toggle_button_", "")
+    
+    if button_id not in student_buttons_state.AVAILABLE_BUTTONS:
+        await callback.answer("❌ الزر غير موجود")
+        return
+    
+    currently = student_buttons_state.is_hidden(button_id)
+    new_hidden = not currently
+    student_buttons_state.set_hidden(button_id, new_hidden)
+    await set_student_button_visibility(button_id, new_hidden)
+    
+    action = "إخفاء" if new_hidden else "إظهار"
+    button_text = student_buttons_state.AVAILABLE_BUTTONS[button_id]["text"]
+    
+    await log_moderation_action(
+        callback.from_user.id, callback.from_user.username or "",
+        action, "student_button", button_id, f"button={button_id}"
+    )
+    
+    await callback.answer(
+        f"{'🚫 تم الإخفاء' if new_hidden else '👁️ تم الإظهار'} — {button_text}"
+    )
+    
+    hidden_buttons = student_buttons_state.get_hidden()
+    await callback.message.edit_text(
+        "⚙️ إدارة أزرار القائمة الرئيسية\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "اضغط على أي زر للتبديل بين الإظهار والإخفاء:",
+        reply_markup=admin_edit_student_buttons_kb(hidden_buttons)
+    )
+
+
 # ── Moderation Logs (super only) ─────────────────────────────────────────────
 
 @router.callback_query(F.data == "admin_logs")
@@ -859,12 +1274,12 @@ async def admin_broadcast_preview(message: Message, state: FSMContext):
     await message.answer(
         f"📋 معاينة الرسالة:\n━━━━━━━━━━━━━━━━━━━━━━\n"
         f"{text}\n━━━━━━━━━━━━━━━━━━━━━━\n"
-        "هل تؤكد الإرسال لجميع الطلاب؟",
-        reply_markup=broadcast_confirm_kb()
+        "هل تريد إرفاق زر «تحدي الأسئلة الجديدة» أسفل الرسالة؟",
+        reply_markup=broadcast_options_kb()
     )
 
 
-@router.callback_query(F.data == "broadcast_confirm")
+@router.callback_query(F.data.startswith("broadcast_send_"))
 async def admin_broadcast_send(callback: CallbackQuery, state: FSMContext):
     if not await auth.is_super(callback.from_user.id):
         await callback.answer("⛔ هذا الخيار للمدير العام فقط.")
@@ -874,6 +1289,10 @@ async def admin_broadcast_send(callback: CallbackQuery, state: FSMContext):
     if not text:
         await callback.answer("لا توجد رسالة.")
         return
+        
+    with_btn = (callback.data == "broadcast_send_with_btn")
+    reply_markup = community_challenge_play_kb() if with_btn else None
+
     await state.clear()
     user_ids = await get_all_user_ids()
     bot: Bot = callback.bot
@@ -884,7 +1303,8 @@ async def admin_broadcast_send(callback: CallbackQuery, state: FSMContext):
             await bot.send_message(
                 uid,
                 f"📢 رسالة من أكاديمية الإمام الباجي\n"
-                f"━━━━━━━━━━━━━━━━━━━━━━\n{text}"
+                f"━━━━━━━━━━━━━━━━━━━━━━\n{text}",
+                reply_markup=reply_markup
             )
             sent += 1
         except Exception:

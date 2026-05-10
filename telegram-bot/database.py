@@ -155,6 +155,12 @@ async def init_db():
                 hidden_at     TEXT DEFAULT (datetime('now'))
             )
         """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS hidden_student_buttons (
+                button_id TEXT PRIMARY KEY,
+                hidden_at TEXT DEFAULT (datetime('now'))
+            )
+        """)
         # Migration: add any missing columns to questions_proposees
         _new_columns = [
             ("username", "TEXT DEFAULT ''"),
@@ -179,7 +185,50 @@ async def init_db():
                     f"ALTER TABLE questions_proposees ADD COLUMN {col_name} {col_def}"
                 )
             except Exception:
-                pass  # column already exists
+                pass
+        # Migration: add missing columns to student_feedback
+        _new_columns_fb = [
+            ("status", "TEXT DEFAULT 'pending'"),
+            ("admin_reply", "TEXT DEFAULT ''"),
+            ("reviewed_at", "TEXT DEFAULT ''"),
+        ]
+        for col_name, col_def in _new_columns_fb:
+            try:
+                await db.execute(f"ALTER TABLE student_feedback ADD COLUMN {col_name} {col_def}")
+            except Exception:
+                pass
+
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS user_badges (
+                user_id    INTEGER,
+                badge_key  TEXT,
+                earned_at  TEXT DEFAULT (datetime('now')),
+                PRIMARY KEY (user_id, badge_key),
+                FOREIGN KEY(user_id) REFERENCES users(telegram_id)
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS duels (
+                id                INTEGER PRIMARY KEY AUTOINCREMENT,
+                code              TEXT UNIQUE,
+                challenger_id     INTEGER,
+                opponent_id       INTEGER,
+                subject           TEXT,
+                questions_json    TEXT,
+                challenger_score  INTEGER DEFAULT 0,
+                opponent_score    INTEGER DEFAULT 0,
+                challenger_correct INTEGER DEFAULT 0,
+                opponent_correct  INTEGER DEFAULT 0,
+                challenger_done   INTEGER DEFAULT 0,
+                opponent_done     INTEGER DEFAULT 0,
+                status            TEXT DEFAULT 'waiting',
+                created_at        TEXT DEFAULT (datetime('now')),
+                finished_at       TEXT,
+                FOREIGN KEY(challenger_id) REFERENCES users(telegram_id),
+                FOREIGN KEY(opponent_id) REFERENCES users(telegram_id)
+            )
+        """)
+
         await db.commit()
 
 
@@ -420,6 +469,33 @@ async def get_leaderboard(limit: int = 10) -> list:
             return await cursor.fetchall()
 
 
+async def get_community_leaderboard(limit: int = 10) -> list:
+    """Retourne le classement spécifique au défi communautaire basé sur le score total dans ce mode."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("""
+            SELECT u.telegram_id, u.first_name, u.username, u.gender, SUM(eh.score) as cc_score
+            FROM users u
+            JOIN exam_history eh ON u.telegram_id = eh.user_id
+            WHERE eh.subject = 'تحدي المجتمع'
+            GROUP BY u.telegram_id
+            HAVING cc_score > 0
+            ORDER BY cc_score DESC
+            LIMIT ?
+        """, (limit,)) as cursor:
+            return await cursor.fetchall()
+
+
+async def add_bonus_points(user_id: int, points: int):
+    """Ajoute des points bonus au score global d'un utilisateur."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            UPDATE users SET total_score = total_score + ?
+            WHERE telegram_id = ?
+        """, (points, user_id))
+        await db.commit()
+
+
 # ── FEEDBACK ───────────────────────────────────────────────────────────────────
 
 async def save_feedback(user_id: int, first_name: str, username: str,
@@ -441,11 +517,43 @@ async def get_all_feedback(limit: int = 20):
             return await cursor.fetchall()
 
 
+async def get_feedback_by_type_and_status(feedback_type: str, status: str = 'pending', limit: int = 20):
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("""
+            SELECT * FROM student_feedback 
+            WHERE feedback_type = ? AND status = ?
+            ORDER BY created_at ASC LIMIT ?
+        """, (feedback_type, status, limit)) as cursor:
+            return await cursor.fetchall()
+
+
+async def get_feedback_by_id(feedback_id: int):
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM student_feedback WHERE id = ?", (feedback_id,)
+        ) as cursor:
+            return await cursor.fetchone()
+
+
+async def update_feedback_status(feedback_id: int, status: str, admin_reply: str = ""):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            UPDATE student_feedback 
+            SET status = ?, admin_reply = ?, reviewed_at = ?
+            WHERE id = ?
+        """, (status, admin_reply, datetime.now().isoformat(), feedback_id))
+        await db.commit()
+
+
 async def get_feedback_count_by_type():
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         async with db.execute("""
-            SELECT feedback_type, COUNT(*) as cnt
+            SELECT feedback_type, 
+                   COUNT(*) as cnt,
+                   SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) as unread_cnt
             FROM student_feedback GROUP BY feedback_type
         """) as cursor:
             return await cursor.fetchall()
@@ -649,6 +757,30 @@ async def log_moderation_action(admin_id: int, admin_username: str,
         await db.commit()
 
 
+# ── CLASSEMENTS DES CONTRIBUTIONS ────────────────────────────────────────────
+
+async def get_top_contributors(limit: int = 10) -> list:
+    """Récupérer les meilleurs contributeurs (questions acceptées)."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("""
+            SELECT 
+                qp.user_id,
+                u.first_name,
+                u.username,
+                u.gender,
+                COUNT(CASE WHEN qp.is_starred = 0 THEN 1 END) as normal_count,
+                COUNT(CASE WHEN qp.is_starred = 1 THEN 1 END) as golden_count
+            FROM questions_proposees qp
+            LEFT JOIN users u ON qp.user_id = u.telegram_id
+            WHERE qp.status = 'accepted'
+            GROUP BY qp.user_id
+            ORDER BY golden_count DESC, normal_count DESC
+            LIMIT ?
+        """, (limit,)) as cursor:
+            return await cursor.fetchall()
+
+
 # ── ADMINS (role-based access) ─────────────────────────────────────────────────
 
 async def get_admin_role(telegram_id: int) -> "str | None":
@@ -746,6 +878,30 @@ async def set_course_visibility(course_number: int, is_hidden: bool):
         await db.commit()
 
 
+async def get_hidden_student_buttons() -> list:
+    """Return list of hidden student menu button IDs."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute("SELECT button_id FROM hidden_student_buttons") as cursor:
+            rows = await cursor.fetchall()
+            return [r[0] for r in rows]
+
+
+async def set_student_button_visibility(button_id: str, is_hidden: bool):
+    """Toggle a student menu button's visibility in the DB."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        if is_hidden:
+            await db.execute(
+                "INSERT OR IGNORE INTO hidden_student_buttons (button_id) VALUES (?)",
+                (button_id,)
+            )
+        else:
+            await db.execute(
+                "DELETE FROM hidden_student_buttons WHERE button_id = ?",
+                (button_id,)
+            )
+        await db.commit()
+
+
 # ── MODERATION LOGS (display) ──────────────────────────────────────────────────
 
 async def get_moderation_logs(limit: int = 25) -> list:
@@ -773,7 +929,224 @@ async def get_inbox_counts() -> dict:
         ) as c:
             reports = (await c.fetchone())["cnt"]
         async with db.execute(
-            "SELECT COUNT(*) as cnt FROM student_feedback"
+            "SELECT COUNT(*) as cnt FROM student_feedback WHERE status = 'pending'"
         ) as c:
             feedback = (await c.fetchone())["cnt"]
     return {"proposals": proposals, "reports": reports, "feedback": feedback}
+
+
+# ── BADGES ─────────────────────────────────────────────────────────────────────
+
+async def get_user_correct_questions_by_subject(user_id: int) -> dict:
+    """Returns {subject: count_of_unique_correct_answers} for official questions only."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute("""
+            SELECT q_subject, COUNT(*) as cnt FROM (
+                SELECT uca.question_id,
+                       CASE WHEN uca.question_id < 200000 THEN 'official' ELSE 'contrib' END as q_type,
+                       uca.question_id as qid
+                FROM user_correct_answers uca
+                WHERE uca.user_id = ? AND uca.question_id < 200000
+            ) GROUP BY q_subject
+        """, (user_id,)) as c:
+            rows = await c.fetchall()
+    # This query won't work well since we don't store subject in user_correct_answers.
+    # Alternative: match against QUESTIONS_OFFICIELLES in Python
+    from data.data_manager import QUESTIONS_OFFICIELLES
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT question_id FROM user_correct_answers WHERE user_id = ?",
+            (user_id,)
+        ) as c:
+            correct_ids = {row[0] for row in await c.fetchall()}
+    result = {}
+    for q in QUESTIONS_OFFICIELLES:
+        subj = q.get("subject", "")
+        if q["id"] in correct_ids:
+            result[subj] = result.get(subj, 0) + 1
+    return result
+
+
+async def award_badge(user_id: int, badge_key: str) -> bool:
+    """Award a badge. Returns True if newly awarded, False if already had it."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        try:
+            await db.execute(
+                "INSERT INTO user_badges (user_id, badge_key) VALUES (?, ?)",
+                (user_id, badge_key)
+            )
+            await db.commit()
+            return True
+        except Exception:
+            return False
+
+
+async def has_badge(user_id: int, badge_key: str) -> bool:
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT 1 FROM user_badges WHERE user_id = ? AND badge_key = ?",
+            (user_id, badge_key)
+        ) as c:
+            return await c.fetchone() is not None
+
+
+async def get_user_badges(user_id: int) -> list:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT badge_key, earned_at FROM user_badges WHERE user_id = ? ORDER BY earned_at",
+            (user_id,)
+        ) as c:
+            return await c.fetchall()
+
+
+async def get_user_total_answers(user_id: int) -> int:
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT COALESCE(correct_answers, 0) + COALESCE(wrong_answers, 0) FROM users WHERE telegram_id = ?",
+            (user_id,)
+        ) as c:
+            row = await c.fetchone()
+            return row[0] if row else 0
+
+
+async def get_consecutive_high_scores(user_id: int, threshold: int = 90, count: int = 3) -> bool:
+    """Check if user has 'count' most recent exams all with score >= threshold."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT score FROM exam_history WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
+            (user_id, count)
+        ) as c:
+            rows = await c.fetchall()
+            if len(rows) < count:
+                return False
+            return all(row[0] >= threshold for row in rows)
+
+
+async def get_accepted_proposals_count(user_id: int) -> int:
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute(
+            "SELECT COUNT(*) FROM questions_proposees WHERE user_id = ? AND status IN ('accepted', 'accepted_modified')",
+            (user_id,)
+        ) as c:
+            row = await c.fetchone()
+            return row[0] if row else 0
+
+
+async def get_community_leaderboard_rank(user_id: int) -> int:
+    """Returns the user's rank in community challenge leaderboard. 0 if not ranked."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute("""
+            SELECT COUNT(*) + 1 FROM (
+                SELECT user_id, SUM(score) as total
+                FROM exam_history WHERE subject = 'تحدي المجتمع'
+                GROUP BY user_id HAVING total > 0
+            ) sub WHERE sub.total > (
+                SELECT COALESCE(SUM(score), 0) FROM exam_history
+                WHERE user_id = ? AND subject = 'تحدي المجتمع'
+            )
+        """, (user_id,)) as c:
+            row = await c.fetchone()
+            return row[0] if row else 0
+
+
+# ── DUELS ──────────────────────────────────────────────────────────────────────
+
+async def create_duel(challenger_id: int, code: str, subject: str, questions_json: str) -> int:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute("""
+            INSERT INTO duels (code, challenger_id, subject, questions_json, status)
+            VALUES (?, ?, ?, ?, 'waiting')
+        """, (code, challenger_id, subject, questions_json))
+        await db.commit()
+        return cursor.lastrowid
+
+
+async def get_duel_by_code(code: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("SELECT * FROM duels WHERE code = ?", (code,)) as c:
+            return await c.fetchone()
+
+
+async def get_duel_by_id(duel_id: int):
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute("SELECT * FROM duels WHERE id = ?", (duel_id,)) as c:
+            return await c.fetchone()
+
+
+async def join_duel(code: str, opponent_id: int) -> dict | None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM duels WHERE code = ? AND status = 'waiting'", (code,)
+        ) as c:
+            duel = await c.fetchone()
+        if not duel:
+            return None
+        await db.execute(
+            "UPDATE duels SET opponent_id = ?, status = 'active' WHERE id = ?",
+            (opponent_id, duel["id"])
+        )
+        await db.commit()
+        # re-fetch
+        async with db.execute("SELECT * FROM duels WHERE id = ?", (duel["id"],)) as c:
+            return await c.fetchone()
+
+
+async def update_duel_player_done(duel_id: int, player: str, score: int, correct: int):
+    """player = 'challenger' or 'opponent'"""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(f"""
+            UPDATE duels SET {player}_score = ?, {player}_correct = ?, {player}_done = 1
+            WHERE id = ?
+        """, (score, correct, duel_id))
+        await db.commit()
+
+
+async def finish_duel(duel_id: int):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "UPDATE duels SET status = 'finished', finished_at = datetime('now') WHERE id = ?",
+            (duel_id,)
+        )
+        await db.commit()
+
+
+async def expire_old_duels(minutes: int = 10):
+    """Expire duels in 'waiting' status older than N minutes."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            UPDATE duels SET status = 'expired'
+            WHERE status = 'waiting'
+            AND datetime(created_at, '+' || ? || ' minutes') < datetime('now')
+        """, (minutes,))
+        await db.commit()
+
+
+async def get_user_duel_stats(user_id: int) -> dict:
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute("""
+            SELECT
+                COUNT(*) as total,
+                SUM(CASE
+                    WHEN (challenger_id = ? AND challenger_score > opponent_score) OR
+                         (opponent_id = ? AND opponent_score > challenger_score) THEN 1 ELSE 0
+                END) as wins,
+                SUM(CASE
+                    WHEN (challenger_id = ? AND challenger_score < opponent_score) OR
+                         (opponent_id = ? AND opponent_score < challenger_score) THEN 1 ELSE 0
+                END) as losses,
+                SUM(CASE WHEN challenger_score = opponent_score THEN 1 ELSE 0 END) as draws
+            FROM duels
+            WHERE status = 'finished'
+            AND (challenger_id = ? OR opponent_id = ?)
+        """, (user_id, user_id, user_id, user_id, user_id, user_id)) as c:
+            row = await c.fetchone()
+            return {
+                "total": row[0] or 0,
+                "wins": row[1] or 0,
+                "losses": row[2] or 0,
+                "draws": row[3] or 0,
+            }

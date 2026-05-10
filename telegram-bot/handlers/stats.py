@@ -1,6 +1,6 @@
 from aiogram import Router, F
 from aiogram.filters import Command
-from aiogram.types import Message, CallbackQuery
+from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 from database import (
     get_user, get_stats_by_subject, get_exam_history,
     get_user_errors, get_top_error_questions,
@@ -8,7 +8,7 @@ from database import (
 )
 from keyboards import stats_menu_kb, back_stats_kb, back_main_kb
 from utils import score_percentage, mastery_emoji, subject_name, format_date
-from data.mock_data import QUESTIONS_OFFICIELLES, SUBJECTS
+from data.data_manager import QUESTIONS_OFFICIELLES, SUBJECTS
 
 TOTAL_QUESTIONS = len(QUESTIONS_OFFICIELLES)
 
@@ -146,7 +146,7 @@ async def stats_hard_questions(callback: CallbackQuery):
         )
         return
 
-    from data.mock_data import QUESTIONS_OFFICIELLES
+    from data.data_manager import QUESTIONS_OFFICIELLES
     text = "❌ أصعب الأسئلة عليك\n━━━━━━━━━━━━━━━━━━━━━━\n"
     shown = 0
     for q in QUESTIONS_OFFICIELLES:
@@ -190,29 +190,15 @@ async def stats_by_subject_menu(callback: CallbackQuery):
 
 @router.callback_query(F.data == "menu_leaderboard")
 async def menu_leaderboard(callback: CallbackQuery):
-    user_id  = callback.from_user.id
-    rows     = await get_leaderboard(limit=10)
-    my_count = await get_unique_correct_count(user_id)
-
-    medals = {1: "🥇", 2: "🥈", 3: "🥉"}
-    text = (
-        "🏆 لوحة المتصدرين\n"
-        "━━━━━━━━━━━━━━━━━━━━━━\n"
-        "الترتيب حسب عدد الإجابات الصحيحة الفريدة\n"
-        "(كل سؤال يُحسب مرة واحدة فقط)\n\n"
+    await callback.message.edit_text(
+        "🏆 <b>الترتيبات</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n\n"
+        "اختر ترتيباً لعرضه:",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🥇 ترتيب الإجابات الصحيحة", callback_data="leaderboard_correct")],
+            [InlineKeyboardButton(text="🌟 ترتيب المساهمات", callback_data="leaderboard_contributions")],
+            [InlineKeyboardButton(text="🧠 ترتيب تحدي المجتمع", callback_data="leaderboard_community")],
+            [InlineKeyboardButton(text="🏠 القائمة الرئيسية", callback_data="back_main")],
+        ]),
+        parse_mode="HTML"
     )
-
-    if not rows or all(r["unique_correct"] == 0 for r in rows):
-        text += "لا توجد بيانات بعد. ابدأ اختبارك الأول! 🚀"
-    else:
-        for i, r in enumerate(rows, 1):
-            medal  = medals.get(i, f"{i}.")
-            name   = r["first_name"] or "مجهول"
-            score  = r["unique_correct"]
-            marker = " ◄ أنت" if r["telegram_id"] == user_id else ""
-            text  += f"{medal} {name} — {score} / {TOTAL_QUESTIONS}{marker}\n"
-
-    text += f"\n━━━━━━━━━━━━━━━━━━━━━━\n"
-    text += f"📊 نتيجتك: {my_count} / {TOTAL_QUESTIONS} إجابة صحيحة"
-
-    await callback.message.edit_text(text, reply_markup=back_stats_kb())

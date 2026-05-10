@@ -10,7 +10,7 @@ Source badges:
   👨‍🎓  contribution  — validated student proposals
   ⭐  remarkable    — starred (excellent) student contributions
 """
-from data.mock_data import QUESTIONS_OFFICIELLES
+from data.data_manager import QUESTIONS_OFFICIELLES
 
 PROPOSAL_ID_OFFSET = 200_000
 

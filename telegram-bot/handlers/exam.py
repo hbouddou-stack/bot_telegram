@@ -3,7 +3,7 @@ import random
 import time
 from aiogram import Router, F
 from aiogram.types import CallbackQuery
-from database import get_user, save_exam_result, save_user_error, clear_user_error, get_user_errors, record_correct_answer
+from database import get_user, save_exam_result, save_user_error, clear_user_error, get_user_errors, record_correct_answer, add_bonus_points
 from keyboards import (
     subjects_kb, exam_nav_mode_kb, exam_number_mode_kb, exam_topic_mode_kb,
     topic_multi_select_kb, exam_scope_kb, course_number_grid_kb,
@@ -11,6 +11,7 @@ from keyboards import (
     question_count_kb, quick_exam_count_kb, exam_type_kb, chrono_time_kb,
     answer_kb, exam_question_nav_kb, next_question_kb, end_exam_kb,
     end_exam_with_review_kb, exam_review_nav_kb, main_menu_kb, exam_confirm_kb,
+    make_question_display_kb, _answer_buttons_only, _exam_answer_buttons_only,
 )
 from utils import (
     score_percentage, subject_name, course_label,
@@ -22,7 +23,8 @@ from question_pool import (
     merged_for_subject, merged_for_ids,
     SOURCE_BADGE, SOURCE_LABEL,
 )
-from data.mock_data import SUBJECTS, COURSES_BY_SUBJECT
+from data.data_manager import SUBJECTS, COURSES_BY_SUBJECT
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 router = Router()
 
@@ -45,6 +47,40 @@ def _cancel_chrono_task(user_id: int):
     task = chrono_tasks.pop(user_id, None)
     if task and not task.done():
         task.cancel()
+
+
+# ── Helper: Créer les boutons de réponse en 2 colonnes ─────────────────────────
+
+def _build_answer_buttons(q_id: int, choices: dict, is_exam_mode: bool = False, 
+                          is_answered: bool = False, chosen: str = None) -> list:
+    """
+    Crée les boutons de réponse (2 par ligne) + boutons action.
+    Retourne une liste de listes d'InlineKeyboardButton.
+    """
+    rows = []
+    items = list(choices.items())
+    
+    # Réponses 2 par ligne
+    for i in range(0, len(items), 2):
+        row = []
+        for letter, text in items[i:i + 2]:
+            if is_exam_mode and is_answered and letter == chosen:
+                btn_text = f"✓ {letter}. {text}"
+            else:
+                btn_text = f"{letter}. {text}"
+            row.append(InlineKeyboardButton(
+                text=btn_text,
+                callback_data=f"answer_{q_id}_{letter}"
+            ))
+        rows.append(row)
+    
+    # Boutons action (Signaler + Favoris)
+    rows.append([
+        InlineKeyboardButton(text="📮 إبلاغ",             callback_data=f"report_q_{q_id}"),
+        InlineKeyboardButton(text="⭐ أسئلتي المفضلة",    callback_data=f"fav_add_{q_id}"),
+    ])
+    
+    return rows
 
 
 async def _chrono_auto_skip(user_id: int, bot, chat_id: int, message_id: int, seconds: int):
@@ -328,6 +364,37 @@ async def quick_direct_count(callback: CallbackQuery):
     }
     await _send_question(callback, user_id)
 
+
+# ── تحدي أسئلة المجتمع ────────────────────────────────────────────────────────
+
+@router.callback_query(F.data == "exam_community_start")
+async def exam_community_start(callback: CallbackQuery):
+    from question_pool import get_merged_pool
+    pool = await get_merged_pool()
+    questions = [q for q in pool if q.get("source") in ("contribution", "remarkable")]
+    
+    if not questions:
+        await callback.answer("لا توجد أسئلة جديدة متاحة حالياً.", show_alert=True)
+        return
+        
+    random.shuffle(questions)
+    questions = questions[:20]
+    
+    user_id = callback.from_user.id
+    exam_sessions[user_id] = {
+        "questions":        questions,
+        "index":            0,
+        "current_idx":      0,
+        "correct":          0,
+        "wrong":            0,
+        "mode":             "chrono",
+        "start_time":       time.time(),
+        "answered":         set(),
+        "subject":          "تحدي المجتمع",
+        "answers":          {},
+        "time_per_question": 20,
+    }
+    await _send_question(callback, user_id)
 
 # ── درس واحد ─────────────────────────────────────────────────────────────────
 
@@ -662,15 +729,14 @@ async def _send_question(callback: CallbackQuery, user_id: int):
             f"━━━━━━━━━━━━━━━━━━━━━━\n"
             f"السؤال {idx + 1} من {total}  |  أجبت على: {answered_count}/{total}\n"
             f"{note}"
-            f"━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"<b>{q['question']}</b>"
         )
-        await callback.message.edit_text(
-            text,
-            reply_markup=exam_question_nav_kb(
-                q["id"], q["choices"], idx, total, answered_count, is_answered, chosen
-            )
+        # استخدام الدالة الجديدة لعرض السؤال في زر كبير + الإجابات
+        answer_buttons = _exam_answer_buttons_only(
+            q["id"], q["choices"], idx, total, answered_count, is_answered, chosen
         )
+        keyboard = make_question_display_kb(q['question'], answer_buttons)
+        # إضافة المعلومات قبل la keyboard
+        await callback.message.edit_text(text, reply_markup=keyboard, parse_mode="HTML")
         return
 
     # ── الأوضاع الأخرى (عادي / كرونو / عشوائي / مراجعة) ─────────────────────
@@ -690,10 +756,12 @@ async def _send_question(callback: CallbackQuery, user_id: int):
     text = (
         f"📝 السؤال {idx + 1} من {total}  |  {course_info}{src_line}\n"
         f"{time_info}"
-        f"━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"<b>{q['question']}</b>"
     )
-    await callback.message.edit_text(text, reply_markup=answer_kb(q["id"], q["choices"]))
+    
+    # استخدام la nouvelle fonction pour afficher la question dans un gros bouton
+    answer_buttons = _answer_buttons_only(q["id"], q["choices"])
+    keyboard = make_question_display_kb(q['question'], answer_buttons)
+    await callback.message.edit_text(text, reply_markup=keyboard, parse_mode="HTML")
 
     # ── وضع الكرونو: إطلاق مؤقت الوقت ───────────────────────────────────────
     if mode == "chrono":
@@ -929,6 +997,9 @@ async def _finalize_exam(user_id: int):
         total, correct, wrong, score
     )
 
+    if session.get("subject") == "تحدي المجتمع" and score >= 50:
+        await add_bonus_points(user_id, 50)
+
 
 async def _show_results(callback: CallbackQuery, user_id: int):
     session = exam_sessions.get(user_id)
@@ -957,6 +1028,10 @@ async def _show_results(callback: CallbackQuery, user_id: int):
     elapsed    = int(time.time() - session["start_time"])
     mins, secs = elapsed // 60, elapsed % 60
 
+    bonus_text = ""
+    if session.get("subject") == "تحدي المجتمع" and score >= 50:
+        bonus_text = "\n🎁 حصلت على 50 نقطة إضافية لنجاحك في التحدي!"
+
     text = (
         "🏁 نتيجة الاختبار\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -966,7 +1041,8 @@ async def _show_results(callback: CallbackQuery, user_id: int):
         f"❌ إجابات خاطئة: {wrong}\n"
         f"📊 النتيجة: {score}%\n"
         f"🏆 التقدير: {grade}\n"
-        f"⏱️ الوقت: {mins}د {secs}ث\n"
+        f"⏱️ الوقت: {mins}د {secs}ث"
+        f"{bonus_text}\n"
         "━━━━━━━━━━━━━━━━━━━━━━"
     )
 

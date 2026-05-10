@@ -1,5 +1,5 @@
 import random
-from data.mock_data import (
+from data.data_manager import (
     SUBJECTS, COURSES, QUESTIONS_OFFICIELLES,
     COURSE_BY_NUMBER, COURSES_BY_SUBJECT
 )

@@ -16,7 +16,7 @@ from keyboards import (
     favorites_subjects_kb,
 )
 from utils import subject_name
-from data.mock_data import SUBJECTS, COURSES
+from data.data_manager import SUBJECTS, COURSES
 
 router = Router()
 

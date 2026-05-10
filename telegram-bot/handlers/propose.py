@@ -5,7 +5,7 @@ from aiogram.fsm.state import State, StatesGroup
 from database import save_proposed_question
 from keyboards import propose_subject_kb, propose_correct_kb, courses_kb, back_main_kb
 from utils import subject_name
-from data.mock_data import SUBJECTS, COURSES
+from data.data_manager import SUBJECTS, COURSES
 
 router = Router()
 

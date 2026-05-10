@@ -21,7 +21,7 @@ async def _build_q_map() -> dict:
 # ── Erreurs — اختيار المادة أولاً ────────────────────────────────────────────
 
 from aiogram.types import InlineKeyboardMarkup as IKM, InlineKeyboardButton as IKB
-from data.mock_data import SUBJECTS as _SUBJECTS
+from data.data_manager import SUBJECTS as _SUBJECTS
 
 _SUBJ_NUM = {"fiqh": "1", "sira": "2", "nahw": "3", "tajweed": "4", "aqeeda": "5"}
 _SUBJ_SHORT = {"fiqh": "الفقه", "sira": "السيرة", "nahw": "النحو", "tajweed": "التجويد", "aqeeda": "العقيدة"}

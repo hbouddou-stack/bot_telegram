@@ -1,7 +1,8 @@
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
-from data.mock_data import SUBJECTS, COURSES_BY_SUBJECT, COURSES
+from data.data_manager import SUBJECTS, COURSES_BY_SUBJECT, COURSES
 from utils import course_question_count
 import session_state
+import student_buttons_state
 
 # ── Shared subject labels ─────────────────────────────────────────────────────
 
@@ -42,30 +43,53 @@ def _number_grid(numbers: list, cb_prefix: str, cols: int = 5) -> list:
 
 # ── القائمة الرئيسية ──────────────────────────────────────────────────────────
 
-def main_menu_kb():
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [
-            InlineKeyboardButton(text="📝 امتحان تجريبي",        callback_data="menu_exam_direct"),
-            InlineKeyboardButton(text="🚀 تمارين تدريبية",        callback_data="menu_exams"),
-        ],
-        [
-            InlineKeyboardButton(text="📊 إحصائياتي",            callback_data="menu_stats"),
-            InlineKeyboardButton(text="📜 سجلي",                 callback_data="menu_history"),
-        ],
-        [
-            InlineKeyboardButton(text="❌ أخطائي",               callback_data="menu_errors"),
-            InlineKeyboardButton(text="⭐ أسئلتي المفضلة",        callback_data="menu_favorites"),
-        ],
-        [
-            InlineKeyboardButton(text="🏆 الترتيب",              callback_data="menu_leaderboard"),
-            InlineKeyboardButton(text="📬 ركن التفاعل",           callback_data="menu_corner"),
-        ],
-        [
-            InlineKeyboardButton(text="❓ الأسئلة الشائعة",       callback_data="corner_faq"),
-            InlineKeyboardButton(text="🤝 مساهمات الطلبة",        callback_data="contrib_menu"),
-        ],
-        [InlineKeyboardButton(text="📖 دليل الاستخدام",           callback_data="menu_tutorial")],
-    ])
+def main_menu_kb(is_admin: bool = False):
+    """Main menu with visibility filtering for hidden buttons."""
+    hidden = student_buttons_state.get_hidden()
+    buttons_config = student_buttons_state.AVAILABLE_BUTTONS
+    
+    # Build rows structure
+    rows = [[], [], [], [], [], [], []]
+    
+    # Add buttons to their respective rows, skipping hidden ones
+    if "menu_exam_direct" not in hidden:
+        rows[0].append(InlineKeyboardButton(text=buttons_config["menu_exam_direct"]["text"], callback_data="menu_exam_direct"))
+    if "menu_exams" not in hidden:
+        rows[0].append(InlineKeyboardButton(text=buttons_config["menu_exams"]["text"], callback_data="menu_exams"))
+    
+    if "menu_stats" not in hidden:
+        rows[1].append(InlineKeyboardButton(text=buttons_config["menu_stats"]["text"], callback_data="menu_stats"))
+    if "menu_history" not in hidden:
+        rows[1].append(InlineKeyboardButton(text=buttons_config["menu_history"]["text"], callback_data="menu_history"))
+    
+    if "menu_errors" not in hidden:
+        rows[2].append(InlineKeyboardButton(text=buttons_config["menu_errors"]["text"], callback_data="menu_errors"))
+    if "menu_favorites" not in hidden:
+        rows[2].append(InlineKeyboardButton(text=buttons_config["menu_favorites"]["text"], callback_data="menu_favorites"))
+    if "menu_community_challenge" not in hidden:
+        rows[2].append(InlineKeyboardButton(text=buttons_config["menu_community_challenge"]["text"], callback_data="exam_community_start"))
+    
+    if "menu_leaderboard" not in hidden:
+        rows[3].append(InlineKeyboardButton(text=buttons_config["menu_leaderboard"]["text"], callback_data="menu_leaderboard"))
+    if "menu_corner" not in hidden:
+        rows[3].append(InlineKeyboardButton(text=buttons_config["menu_corner"]["text"], callback_data="menu_corner"))
+    
+    if "corner_faq" not in hidden:
+        rows[4].append(InlineKeyboardButton(text=buttons_config["corner_faq"]["text"], callback_data="corner_faq"))
+    if "contrib_menu" not in hidden:
+        rows[4].append(InlineKeyboardButton(text=buttons_config["contrib_menu"]["text"], callback_data="contrib_menu"))
+    
+    if "menu_tutorial" not in hidden:
+        rows[5].append(InlineKeyboardButton(text=buttons_config["menu_tutorial"]["text"], callback_data="menu_tutorial"))
+        
+    if is_admin:
+        rows[6].append(InlineKeyboardButton(text="👑 الدخول لوضع الإدارة", callback_data="admin_panel"))
+    
+    # Filter out empty rows
+    filtered_rows = [row for row in rows if row]
+    
+    return InlineKeyboardMarkup(inline_keyboard=filtered_rows)
+
 
 
 def gender_kb():
@@ -265,6 +289,45 @@ def exam_type_kb(context: str):
     ])
 
 
+# ── عرض الأوضاع في شبكة 2x2 ──────────────────────────────────────────────────
+
+def exam_modes_grid_kb(context: str = ""):
+    """عرض أوضاع الاختبار في شبكة 2x2 مع شرح سريع."""
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="📘 تمارين\nتدريبية", callback_data=f"mode_normal_{context}"),
+            InlineKeyboardButton(text="📝 امتحان\nتجريبي",  callback_data=f"mode_exam_{context}"),
+        ],
+        [
+            InlineKeyboardButton(text="⏱️ التحدي\nبالتوقيت", callback_data=f"mode_chrono_{context}"),
+            InlineKeyboardButton(text="❌ مراجعة\nالأخطاء",  callback_data=f"mode_errors_{context}"),
+        ],
+        [InlineKeyboardButton(text="رجوع ▶️", callback_data="menu_exams")],
+    ])
+
+
+# ── تأكيد الوضع مع الشرح ──────────────────────────────────────────────────────
+
+def exam_mode_confirm_kb(mode: str, context: str) -> InlineKeyboardMarkup:
+    """زر التأكيد لبدء الامتحان مع الشرح."""
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✅ ابدأ الآن", callback_data=f"mode_confirm_{mode}_{context}")],
+        [InlineKeyboardButton(text="◀️ اختر وضعاً آخر", callback_data=f"back_modes_{context}")],
+    ])
+
+
+# ── أوضاع الاختبار (بدون وضع عشوائي) ──────────────────────────────────────────
+
+def exam_type_kb(context: str):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📘 تمارين تدريبية",            callback_data=f"etype_normal_{context}")],
+        [InlineKeyboardButton(text="⏱️ التحدي بالتوقيت",           callback_data=f"etype_chrono_{context}")],
+        [InlineKeyboardButton(text="❌ مراجعة الأخطاء",            callback_data=f"etype_errors_{context}")],
+        [InlineKeyboardButton(text="📝 امتحان تجريبي",             callback_data=f"etype_exam_{context}")],
+        [InlineKeyboardButton(text="رجوع ▶️",                      callback_data="menu_exams")],
+    ])
+
+
 # ── أثناء الاختبار (عادي/كرونو) — خيارات بعمودين + سطر إبلاغ/مفضلة ─────────
 
 def answer_kb(q_id: int, choices: dict):
@@ -283,6 +346,61 @@ def answer_kb(q_id: int, choices: dict):
         InlineKeyboardButton(text="⭐ أسئلتي المفضلة",    callback_data=f"fav_add_{q_id}"),
     ])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+# ── Versions "question buttons only" pour utiliser avec make_question_display_kb ──
+
+def _answer_buttons_only(q_id: int, choices: dict) -> list:
+    """Retourne juste les boutons de réponse (liste de listes) sans InlineKeyboardMarkup."""
+    rows = []
+    items = list(choices.items())
+    for i in range(0, len(items), 2):
+        row = []
+        for letter, text in items[i:i + 2]:
+            row.append(InlineKeyboardButton(
+                text=f"{letter}. {text}",
+                callback_data=f"answer_{q_id}_{letter}"
+            ))
+        rows.append(row)
+    rows.append([
+        InlineKeyboardButton(text="📮 إبلاغ",             callback_data=f"report_q_{q_id}"),
+        InlineKeyboardButton(text="⭐ أسئلتي المفضلة",    callback_data=f"fav_add_{q_id}"),
+    ])
+    return rows
+
+
+def _exam_answer_buttons_only(q_id: int, choices: dict, current_idx: int, total: int,
+                              answered_count: int, is_answered: bool = False, 
+                              chosen: str = None) -> list:
+    """Retourne juste les boutons de réponse pour le mode exam (liste de listes)."""
+    rows = []
+    items = list(choices.items())
+    for i in range(0, len(items), 2):
+        row = []
+        for letter, text in items[i:i + 2]:
+            if is_answered and letter == chosen:
+                btn_text = f"✓ {letter}. {text}"
+            else:
+                btn_text = f"□ {letter}. {text}"
+            row.append(InlineKeyboardButton(text=btn_text, callback_data=f"answer_{q_id}_{letter}"))
+        rows.append(row)
+    
+    # Navigation dans l'examen (précédent/suivant)
+    nav_row = []
+    if current_idx > 0:
+        nav_row.append(InlineKeyboardButton(text="◀️ السابق", callback_data="exam_nav_prev"))
+    if current_idx < total - 1:
+        nav_row.append(InlineKeyboardButton(text="التالي ▶️", callback_data="exam_nav_next"))
+    else:
+        nav_row.append(InlineKeyboardButton(text="✅ إنهاء الامتحان", callback_data="exam_submit"))
+    
+    if nav_row:
+        rows.append(nav_row)
+    
+    # Bouton signaler (optionnel pour le mode exam)
+    rows.append([InlineKeyboardButton(text="📮 إبلاغ عن مشكلة", callback_data=f"report_q_{q_id}")])
+    
+    return rows
 
 
 def exam_question_nav_kb(q_id: int, choices: dict, current_idx: int, total: int,
@@ -402,6 +520,18 @@ def stats_menu_kb():
     ])
 
 
+def admin_stats_menu_kb():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📈 إحصائيات عامة",          callback_data="admin_stats")],
+        [InlineKeyboardButton(text="👥 إحصائيات حسب الجنس",      callback_data="admin_gender_stats")],
+        [InlineKeyboardButton(text="📚 المواد الصعبة",          callback_data="admin_hard_subjects")],
+        [InlineKeyboardButton(text="❌ أكثر الأخطاء",           callback_data="admin_top_errors")],
+        [InlineKeyboardButton(text="👤 متابعة الطلاب",          callback_data="admin_students")],
+        [InlineKeyboardButton(text="🏆 لوحة المتصدرين",         callback_data="admin_leaderboard")],
+        [InlineKeyboardButton(text="↩️ لوحة الإدارة",            callback_data="admin_panel")],
+    ])
+
+
 def back_main_kb():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🏠 أعود للقائمة الرئيسية", callback_data="back_main")]
@@ -490,29 +620,34 @@ def admin_menu_kb(role: str = "moderator", inbox_count: int = 0):
     ]
     if is_super:
         rows += [
+            [InlineKeyboardButton(text="📈 مركز الإحصائيات",      callback_data="admin_stats_menu")],
+            [InlineKeyboardButton(text="📢 بث رسالة",            callback_data="admin_broadcast")],
+            [InlineKeyboardButton(text="📋 سجل الإجراءات",         callback_data="admin_logs")],
             [
-                InlineKeyboardButton(text="📈 إحصائيات عامة", callback_data="admin_stats"),
-                InlineKeyboardButton(text="👥 حسب الجنس",     callback_data="admin_gender_stats"),
-            ],
-            [
-                InlineKeyboardButton(text="📚 المواد الصعبة", callback_data="admin_hard_subjects"),
-                InlineKeyboardButton(text="❌ أكثر الأخطاء",  callback_data="admin_top_errors"),
-            ],
-            [
-                InlineKeyboardButton(text="👤 متابعة الطلاب", callback_data="admin_students"),
-                InlineKeyboardButton(text="🏆 الترتيب",       callback_data="admin_leaderboard"),
-            ],
-            [
-                InlineKeyboardButton(text="📢 بث رسالة",      callback_data="admin_broadcast"),
-                InlineKeyboardButton(text="📋 سجل الإجراءات", callback_data="admin_logs"),
-            ],
-            [
-                InlineKeyboardButton(text="⚙️ إدارة الجلسات", callback_data="admin_sessions"),
-                InlineKeyboardButton(text="👑 إدارة المشرفين", callback_data="admin_manage"),
+                InlineKeyboardButton(text="⚙️ الإعدادات والمشرفين", callback_data="admin_settings_menu"),
             ],
         ]
     rows.append([InlineKeyboardButton(text="👤 وضع المستخدم", callback_data="back_main")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def admin_settings_menu_kb():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="👑 إدارة المشرفين", callback_data="admin_manage")],
+        [InlineKeyboardButton(text="⚙️ إظهار/إخفاء الجلسات", callback_data="admin_sessions")],
+        [InlineKeyboardButton(text="🔘 إظهار/إخفاء الأزرار", callback_data="admin_buttons_menu")],
+        [InlineKeyboardButton(text="📦 إدارة البيانات (CSV)", callback_data="admin_data_menu")],
+        [InlineKeyboardButton(text="📦 نسخ احتياطي لقاعدة البيانات", callback_data="admin_backup_db")],
+        [InlineKeyboardButton(text="↩️ لوحة الإدارة", callback_data="admin_panel")],
+    ])
+
+def admin_data_menu_kb():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📥 تحميل ملف الأسئلة (Exporter)", callback_data="admin_data_export")],
+        [InlineKeyboardButton(text="📤 رفع ملف جديد (Importer)", callback_data="admin_data_import")],
+        [InlineKeyboardButton(text="🔄 مزامنة Google Sheets", callback_data="admin_data_gsync")],
+        [InlineKeyboardButton(text="↩️ الإعدادات", callback_data="admin_settings_menu")],
+    ])
 
 
 def admin_inbox_kb(counts: dict):
@@ -554,12 +689,16 @@ def admin_manage_kb(admins: list, current_admin_id: int):
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def broadcast_confirm_kb():
+def broadcast_options_kb():
     return InlineKeyboardMarkup(inline_keyboard=[
-        [
-            InlineKeyboardButton(text="✅ أؤكد الإرسال", callback_data="broadcast_confirm"),
-            InlineKeyboardButton(text="❌ أتراجع",       callback_data="admin_panel"),
-        ],
+        [InlineKeyboardButton(text="✅ إضافة زر «تجربة الأسئلة الجديدة»", callback_data="broadcast_send_with_btn")],
+        [InlineKeyboardButton(text="❌ إرسال بدون زر", callback_data="broadcast_send_no_btn")],
+        [InlineKeyboardButton(text="إلغاء", callback_data="admin_panel")]
+    ])
+
+def community_challenge_play_kb():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🚀 تجربة الأسئلة الجديدة", callback_data="exam_community_start")]
     ])
 
 
@@ -651,6 +790,45 @@ def admin_sessions_courses_kb(subject: str, hidden_set: set):
 # Keep old admin_sessions_kb as alias for backward compatibility
 def admin_sessions_kb(hidden_set):
     return admin_sessions_subject_kb()
+
+
+# ── إدارة أزرار القائمة الرئيسية للطلاب ───────────────────────────────────────
+
+def admin_student_buttons_kb():
+    """Show overview of student menu button visibility."""
+    hidden = student_buttons_state.get_hidden()
+    total = len(student_buttons_state.AVAILABLE_BUTTONS)
+    visible_count = total - len(hidden)
+    
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(
+            text="📋 إدارة أزرار القائمة الرئيسية",
+            callback_data="admin_edit_buttons"
+        )],
+        [InlineKeyboardButton(
+            text=f"👁️ مرئي: {visible_count}  |  🚫 مخفي: {len(hidden)}",
+            callback_data="admin_edit_buttons"
+        )],
+        [InlineKeyboardButton(text="↩️ لوحة الإدارة", callback_data="admin_panel")],
+    ])
+
+
+def admin_edit_student_buttons_kb(hidden_set: set):
+    """Toggle visibility buttons for all student menu buttons."""
+    buttons_config = student_buttons_state.AVAILABLE_BUTTONS
+    rows = []
+    
+    for button_id, info in buttons_config.items():
+        is_hidden = button_id in hidden_set
+        status = "🚫 مخفي" if is_hidden else "👁️ مرئي"
+        button_text = f"{status} — {info['text']}"
+        rows.append([InlineKeyboardButton(
+            text=button_text,
+            callback_data=f"admin_toggle_button_{button_id}"
+        )])
+    
+    rows.append([InlineKeyboardButton(text="↩️ لوحة الإدارة", callback_data="admin_panel")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 # ── المفضلة — اختيار المادة أولاً ────────────────────────────────────────────
@@ -828,3 +1006,81 @@ def report_type_kb(q_id: int, target: str):
         [InlineKeyboardButton(text="📌 سبب آخر",               callback_data=f"report_t_other_{target}_{q_id}")],
         [InlineKeyboardButton(text="❌ إلغاء",                 callback_data="back_main")],
     ])
+
+
+# ── عرض السؤال في زر غير قابل للنقر (عريض + عرض كامل) ──────────────────────
+
+def make_question_display_kb(question_text: str, answer_buttons: list):
+    """
+    إنشاء لوحة مفاتيح مع عرض السؤال في زر غير قابل للنقر في الأعلى.
+    الزر الأول يحتوي على نص السؤال مع التفاف تلقائي.
+    
+    Args:
+        question_text: نص السؤال
+        answer_buttons: قائمة صفوف الأزرار (الخيارات)
+    
+    Returns:
+        InlineKeyboardMarkup مع السؤال في الأعلى
+    """
+    rows = []
+    # إضافة السؤال كزر غير قابل للنقر (يستخدم callback_data="noop")
+    rows.append([InlineKeyboardButton(
+        text=question_text,
+        callback_data="noop"
+    )])
+    # إضافة فاصل بصري
+    rows.append([InlineKeyboardButton(
+        text="━━━━━━━━━━━━━━━━━━━━━━",
+        callback_data="noop"
+    )])
+    # إضافة أزرار الإجابات
+    rows.extend(answer_buttons)
+    
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def admin_feedback_menu_kb(counts_dict: dict):
+    prob_c = counts_dict.get("problem", 0)
+    imp_c = counts_dict.get("improvement", 0)
+    rev_c = counts_dict.get("review", 0)
+    
+    prob_text = f"🚨 مشاكل ({prob_c})" if prob_c > 0 else "🚨 مشاكل"
+    imp_text = f"💡 تحسينات ({imp_c})" if imp_c > 0 else "💡 تحسينات"
+    rev_text = f"⭐ تقييمات ({rev_c})" if rev_c > 0 else "⭐ تقييمات"
+    
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=prob_text, callback_data="admin_fb_cat_problem")],
+        [InlineKeyboardButton(text=imp_text, callback_data="admin_fb_cat_improvement")],
+        [InlineKeyboardButton(text=rev_text, callback_data="admin_fb_cat_review")],
+        [InlineKeyboardButton(text="↩️ لوحة الإدارة", callback_data="admin_panel")]
+    ])
+
+
+def admin_feedback_status_menu_kb(category: str):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📬 غير مقروءة (Non lu)", callback_data=f"admin_fb_nav_{category}_pending_0")],
+        [InlineKeyboardButton(text="💬 مجاب عليها (Répondu)", callback_data=f"admin_fb_nav_{category}_replied_0")],
+        [InlineKeyboardButton(text="📁 مؤرشفة (Archivé)", callback_data=f"admin_fb_nav_{category}_reviewed_0")],
+        [InlineKeyboardButton(text="↩️ رجوع للتصنيفات", callback_data="admin_feedback")]
+    ])
+
+
+def admin_feedback_action_kb(feedback_id: int, idx: int = 0, total: int = 1, category: str = "", msg_status: str = "pending", list_status: str = "pending"):
+    rows = []
+    if msg_status == "pending":
+        rows.append([
+            InlineKeyboardButton(text="💬 الرد على الطالب", callback_data=f"admin_fb_reply_{feedback_id}_{list_status}"),
+            InlineKeyboardButton(text="✅ علامة كمقروء", callback_data=f"admin_fb_read_{feedback_id}_{list_status}")
+        ])
+    
+    nav = []
+    if idx > 0:
+        nav.append(InlineKeyboardButton(text="◀️ السابق", callback_data=f"admin_fb_nav_{category}_{list_status}_{idx - 1}"))
+    if idx < total - 1:
+        nav.append(InlineKeyboardButton(text="التالي ▶️", callback_data=f"admin_fb_nav_{category}_{list_status}_{idx + 1}"))
+    
+    if nav:
+        rows.append(nav)
+    
+    rows.append([InlineKeyboardButton(text="↩️ رجوع للقائمة", callback_data=f"admin_fb_cat_{category}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
