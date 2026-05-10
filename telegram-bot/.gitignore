@@ -1,7 +1,0 @@
-.env
-__pycache__/
-*.pyc
-data/academy.db
-_test_conn.py
-export_script.py
-replace_script.py
